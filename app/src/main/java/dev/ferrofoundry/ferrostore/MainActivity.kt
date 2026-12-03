@@ -25,6 +25,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import dev.ferrofoundry.ferrostore.core.FerroNative
 import dev.ferrofoundry.ferrostore.core.MicroGAuthBridge
+import dev.ferrofoundry.ferrostore.core.MicroGTokenOutcome
 import dev.ferrofoundry.ferrostore.core.ProgressCallback
 import dev.ferrofoundry.ferrostore.data.CatalogDatabase
 import dev.ferrofoundry.ferrostore.data.InstalledAppsTracker
@@ -77,6 +78,8 @@ class MainActivity : Activity() {
     private lateinit var railStatusView: TextView
     private lateinit var statusBanner: TextView
     private lateinit var contentHost: FrameLayout
+    private lateinit var authModalOverlay: FrameLayout
+    private var pendingPostAuthAction: (() -> Unit)? = null
 
     private var activeTab = Tab.HOME
     private var selectedApp: StoreApp? = null
@@ -97,7 +100,7 @@ class MainActivity : Activity() {
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.5.1-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.5.3-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncIfEmpty = true)
@@ -113,7 +116,9 @@ class MainActivity : Activity() {
 
     @Deprecated("Handled for native TV Back remote key without AndroidX Fragment overhead")
     override fun onBackPressed() {
-        if (selectedApp != null) {
+        if (::authModalOverlay.isInitialized && authModalOverlay.visibility == View.VISIBLE) {
+            dismissPlayAuthModal()
+        } else if (selectedApp != null) {
             selectedApp = null
             renderActiveView()
         } else {
@@ -246,8 +251,273 @@ class MainActivity : Activity() {
 
         root.addView(rail)
         root.addView(rightCol)
+
+        authModalOverlay = FrameLayout(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(0xCC04060A.toInt())
+            isClickable = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setOnClickListener { dismissPlayAuthModal() }
+        }
+
+        val outerStack = FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            addView(root)
+            addView(authModalOverlay)
+        }
+
         updateNavHighlight()
-        return root
+        return outerStack
+    }
+
+    private fun dismissPlayAuthModal() {
+        pendingPostAuthAction = null
+        authModalOverlay.removeAllViews()
+        authModalOverlay.visibility = View.GONE
+    }
+
+    private fun showPlayAuthModal(subtitleReason: String, onAuthenticated: () -> Unit) {
+        pendingPostAuthAction = onAuthenticated
+        val mg = microGBridge.inspect()
+
+        authModalOverlay.removeAllViews()
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            setPadding(dp(26), dp(22), dp(26), dp(22))
+            background = makeGlassSurface(
+                0xFA1B2436.toInt(),
+                0xFA101622.toInt(),
+                0x66FFFFFF,
+                dp(1),
+                dp(24).toFloat()
+            )
+            layoutParams = FrameLayout.LayoutParams(dp(580), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER
+            }
+        }
+
+        card.addView(TextView(this).apply {
+            text = "GOOGLE PLAY SIGN-IN REQUIRED"
+            textSize = 10.5f
+            typeface = FerroType.LABEL
+            letterSpacing = 0.10f
+            setTextColor(FerroPalette.ACCENT)
+        })
+
+        card.addView(TextView(this).apply {
+            text = "Choose Play Store Session"
+            textSize = 21f
+            typeface = FerroType.DISPLAY
+            setTextColor(FerroPalette.TEXT)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2); bottomMargin = dp(6) }
+        })
+
+        card.addView(TextView(this).apply {
+            text = subtitleReason
+            textSize = 12.5f
+            typeface = FerroType.BODY
+            setTextColor(FerroPalette.TEXT_SUB)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        })
+
+        val modalStatus = TextView(this).apply {
+            visibility = View.GONE
+            textSize = 12f
+            typeface = FerroType.LABEL
+            setTextColor(FerroPalette.TEXT)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        card.addView(modalStatus)
+
+        fun setModalStatus(msg: String, bgTop: Int) {
+            mainHandler.post {
+                modalStatus.text = msg
+                modalStatus.background = makeGlassSurface(bgTop, bgTop, 0x44FFFFFF, dp(1), dp(999).toFloat())
+                modalStatus.visibility = View.VISIBLE
+            }
+        }
+
+        fun completeAuthAndResume() {
+            val next = pendingPostAuthAction
+            mainHandler.post {
+                dismissPlayAuthModal()
+                renderActiveView()
+                next?.invoke()
+            }
+        }
+
+        // Option 1: Anonymous Aurora Session (1-Click)
+        val anonBtn = makeTvButton(this, "Continue Anonymously (No Login)", primary = true) {
+            setModalStatus("Acquiring anonymous Android TV Play session...", 0xFF1F3A5F.toInt())
+            syncWorker.execute {
+                val raw = FerroNative.nativeAcquireAuroraSession(
+                    prefs.auroraDispenserUrl,
+                    profile.model,
+                    profile.sdkInt,
+                    profile.abisCsv
+                )
+                if (raw.startsWith("ERR:")) {
+                    appendLog("Anonymous dispenser error: $raw")
+                    setModalStatus(raw, 0xFF4D1A1A.toInt())
+                } else {
+                    val obj = JSONObject(raw)
+                    val email = obj.optString("email", "anonymous@aurora")
+                    prefs.playAuthEmail = email
+                    prefs.playAuthToken = obj.optString("authToken")
+                    prefs.playGsfId = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
+                    prefs.playAuthMode = "ANONYMOUS"
+                    appendLog("Anonymous Play session active: $email")
+                    showBanner("Anonymous Play session active: $email", 0xFF163A24.toInt())
+                    completeAuthAndResume()
+                }
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        card.addView(anonBtn)
+
+        // Option 2: Google Account via microG (Auto-connect if signed in, or open microG login)
+        val mgLabel = when {
+            !mg.microGInstalled -> "Install microG Services Core First"
+            mg.googleAccounts.isNotEmpty() -> "Continue as ${mg.googleAccounts.first()} (microG)"
+            else -> "Sign in with Google Account (microG)"
+        }
+        val googleBtn = makeTvButton(this, mgLabel) {
+            if (!mg.microGInstalled) {
+                dismissPlayAuthModal()
+                syncObtainiumOnly()
+                showBanner("Syncing microG Services Core + Companion—install both from Home!", 0xFF1F3A5F.toInt())
+                return@makeTvButton
+            }
+            val currentMg = microGBridge.inspect()
+            if (currentMg.googleAccounts.isEmpty()) {
+                setModalStatus("Opening microG Google sign-in — sign in, then click this button again to continue", 0xFF1F3A5F.toInt())
+                microGBridge.launchAddGoogleAccount(this@MainActivity) { msg ->
+                    setModalStatus(msg, 0xFF1F3A5F.toInt())
+                }
+                return@makeTvButton
+            }
+
+            setModalStatus("Activating Google Account Play session...", 0xFF1F3A5F.toInt())
+            syncWorker.execute {
+                when (val outcome = microGBridge.fetchMicroGPlayToken(this@MainActivity)) {
+                    is MicroGTokenOutcome.Success -> {
+                        val gsf = microGBridge.readGsfIdHex()
+                        val finalTok = if (outcome.token.startsWith("aas_et/")) {
+                            val ex = FerroNative.nativeExchangeGoogleToken(outcome.email, outcome.token, gsf, profile.sdkInt)
+                            if (!ex.startsWith("ERR:")) JSONObject(ex).optString("authToken", outcome.token) else outcome.token
+                        } else {
+                            outcome.token
+                        }
+                        prefs.playAuthEmail = outcome.email
+                        prefs.playAuthToken = finalTok
+                        prefs.playGsfId = gsf
+                        prefs.playAuthMode = "GOOGLE_ACCOUNT"
+                        appendLog("Google Account Play session active: ${outcome.email}")
+                        showBanner("Google Account Play session active: ${outcome.email}", 0xFF163A24.toInt())
+                        completeAuthAndResume()
+                    }
+                    is MicroGTokenOutcome.NeedsConsent -> {
+                        mainHandler.post {
+                            outcome.intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { startActivity(outcome.intent) }
+                            setModalStatus("Approve microG Play permission on screen, then click again", 0xFF1F3A5F.toInt())
+                        }
+                    }
+                    is MicroGTokenOutcome.Failure -> {
+                        appendLog("microG auth error: ${outcome.reason}")
+                        setModalStatus(outcome.reason, 0xFF4D1A1A.toInt())
+                    }
+                }
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        card.addView(googleBtn)
+
+        // Option 3: Direct Google AAS Token paste right inside the popup
+        val aasRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        val aasBox = makeTvEditText(this, "Or paste Google AAS token (aas_et/...)").apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+        aasRow.addView(aasBox)
+        aasRow.addView(makeTvButton(this, "Use Token") {
+            hideKeyboard(aasBox)
+            val tok = aasBox.text.toString().trim()
+            if (tok.isEmpty()) return@makeTvButton
+            setModalStatus("Exchanging Google AAS token...", 0xFF1F3A5F.toInt())
+            syncWorker.execute {
+                val gsf = microGBridge.readGsfIdHex()
+                val raw = FerroNative.nativeExchangeGoogleToken("", tok, gsf, profile.sdkInt)
+                if (raw.startsWith("ERR:")) {
+                    setModalStatus(raw, 0xFF4D1A1A.toInt())
+                } else {
+                    val obj = JSONObject(raw)
+                    val email = obj.optString("email", "google-account")
+                    prefs.playAuthEmail = email
+                    prefs.playAuthToken = obj.optString("authToken")
+                    prefs.playGsfId = gsf
+                    prefs.playAuthMode = "GOOGLE_ACCOUNT"
+                    showBanner("Google Account Play session active: $email", 0xFF163A24.toInt())
+                    completeAuthAndResume()
+                }
+            }
+        })
+        card.addView(aasRow)
+
+        // Footer row: microG Settings shortcut (if installed) + Cancel
+        val footerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        if (mg.microGInstalled) {
+            footerRow.addView(makeTvButton(this, "microG Settings") {
+                microGBridge.openMicroGSettings(this@MainActivity)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(8)
+                }
+            })
+        }
+        footerRow.addView(makeTvButton(this, "Cancel") { dismissPlayAuthModal() })
+        card.addView(footerRow)
+
+        authModalOverlay.addView(card)
+        authModalOverlay.visibility = View.VISIBLE
+        anonBtn.requestFocus()
     }
 
     private fun updateNavHighlight() {
@@ -504,7 +774,7 @@ class MainActivity : Activity() {
         val authLabel = if (prefs.playAuthToken.isNotBlank()) {
             "Play Session: ${prefs.playAuthEmail} (${prefs.playAuthMode})"
         } else {
-            "Play Session: sign in via microG in Sources (or Aurora dispenser) to search Play Store"
+            "Play Session: not signed in — pressing Search Play will open sign-in options"
         }
 
         col.addView(TextView(this).apply {
@@ -558,48 +828,25 @@ class MainActivity : Activity() {
                 showBanner("Enter an app name first to search Play Store", 0xFF4A2C16.toInt())
                 return
             }
+            if (prefs.playAuthToken.isBlank()) {
+                showPlayAuthModal("Sign in with an Anonymous session or your Google Account to search Play Store for '$q'.") {
+                    runPlaySearch()
+                }
+                return
+            }
             showBanner("Searching Play Store (FDFE) for '$q'...", 0xFF1F3A5F.toInt())
             syncWorker.execute {
-                var token = prefs.playAuthToken
-                var gsf = prefs.playGsfId
-
-                // Auto-try microG account first if installed & signed in, otherwise Aurora dispenser
-                if (token.isBlank()) {
-                    val mgRes = microGBridge.fetchMicroGPlayToken(this@MainActivity)
-                    if (mgRes.isSuccess) {
-                        val (email, mgToken) = mgRes.getOrThrow()
-                        token = mgToken
-                        gsf = microGBridge.readGsfIdHex()
-                        prefs.playAuthEmail = email
-                        prefs.playAuthToken = token
-                        prefs.playGsfId = gsf
-                        prefs.playAuthMode = "MICROG_ACCOUNT"
-                    } else {
-                        val sessRaw = FerroNative.nativeAcquireAuroraSession(
-                            prefs.auroraDispenserUrl,
-                            profile.model,
-                            profile.sdkInt,
-                            profile.abisCsv
-                        )
-                        if (sessRaw.startsWith("ERR:")) {
-                            showBanner(sessRaw, 0xFF4D1A1A.toInt())
-                            return@execute
-                        }
-                        val obj = JSONObject(sessRaw)
-                        token = obj.optString("authToken")
-                        gsf = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
-                        prefs.playAuthEmail = obj.optString("email", "anonymous@aurora")
-                        prefs.playAuthToken = token
-                        prefs.playGsfId = gsf
-                        prefs.playAuthMode = "AURORA_ANON"
-                    }
-                }
-
+                val token = prefs.playAuthToken
+                val gsf = prefs.playGsfId
                 val raw = FerroNative.nativePlaySearch(token, gsf, q, profile.sdkInt, profile.abisCsv)
                 if (raw.startsWith("ERR:")) {
                     prefs.playAuthToken = ""
-                    showBanner(raw, 0xFF4D1A1A.toInt())
                     appendLog("Play search error: $raw")
+                    mainHandler.post {
+                        showPlayAuthModal("Play session expired or rejected ($raw). Choose a session to retry '$q':") {
+                            runPlaySearch()
+                        }
+                    }
                 } else {
                     val playApps = StoreApp.parseJsonArray(raw)
                     db.upsertApps(playApps)
@@ -774,7 +1021,7 @@ class MainActivity : Activity() {
         })
         col.addView(header)
 
-        // 1. Play Store via microG & Aurora Card
+        // 1. Dual Play Store Bridge: Anonymous Session + Google Account (microG / Direct AAS)
         val playBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
@@ -785,7 +1032,7 @@ class MainActivity : Activity() {
             ).apply { bottomMargin = dp(14) }
         }
         playBox.addView(TextView(this).apply {
-            text = "Google Play Store Bridge (microG Account + Aurora Dispenser)"
+            text = "Google Play Store Bridge (Anonymous + Google Account)"
             textSize = 15.5f
             typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
@@ -793,10 +1040,10 @@ class MainActivity : Activity() {
         val mgSummary = buildString {
             append("microG Services: ").append(if (mg.microGInstalled) "Installed" else "Missing")
             append("  •  Companion: ").append(if (mg.companionInstalled) "Installed" else "Missing")
-            append("  •  GSF ID: ").append(mg.gsfIdHex.ifBlank { "none (enable in microG Settings)" })
+            append("  •  GSF ID: ").append(mg.gsfIdHex.ifBlank { "none" })
             append("  •  Account: ").append(mg.googleAccounts.joinToString().ifBlank { "none" })
             if (prefs.playAuthEmail.isNotBlank()) {
-                append("\nActive Play Session: ${prefs.playAuthEmail} [${prefs.playAuthMode}]")
+                append("\nActive Play Session: ${prefs.playAuthEmail}  [${prefs.playAuthMode}]")
             }
         }
         playBox.addView(TextView(this).apply {
@@ -810,6 +1057,7 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(6); bottomMargin = dp(12) }
         })
 
+        // Mode A: Google Account (microG)
         val playBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -818,14 +1066,14 @@ class MainActivity : Activity() {
             ).apply { bottomMargin = dp(10) }
         }
         if (mg.microGInstalled) {
-            playBtnRow.addView(makeTvButton(this, "1. Open microG Settings") {
+            playBtnRow.addView(makeTvButton(this, "1. microG Settings") {
                 if (!microGBridge.openMicroGSettings(this@MainActivity)) {
                     showBanner("Could not launch microG Settings", 0xFF4D1A1A.toInt())
                 }
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
             })
-            playBtnRow.addView(makeTvButton(this, "2. Sign in Google (microG)") {
+            playBtnRow.addView(makeTvButton(this, "2. Sign in Google") {
                 microGBridge.launchAddGoogleAccount(this@MainActivity) { msg ->
                     showBanner(msg, 0xFF1F3A5F.toInt())
                     mainHandler.post { renderActiveView() }
@@ -833,42 +1081,72 @@ class MainActivity : Activity() {
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
             })
-            playBtnRow.addView(makeTvButton(this, "3. Activate Play Session", primary = true) {
-                showBanner("Authenticating via microG AccountManager...", 0xFF1F3A5F.toInt())
+            playBtnRow.addView(makeTvButton(this, "3. Use Google Account", primary = true) {
+                showBanner("Activating Google Account Play session...", 0xFF1F3A5F.toInt())
                 syncWorker.execute {
-                    val res = microGBridge.fetchMicroGPlayToken(this@MainActivity)
-                    res.onSuccess { (email, token) ->
-                        prefs.playAuthEmail = email
-                        prefs.playAuthToken = token
-                        prefs.playGsfId = microGBridge.readGsfIdHex()
-                        prefs.playAuthMode = "MICROG_ACCOUNT"
-                        appendLog("microG Play session active: $email")
-                        showBanner("microG Play session active: $email", 0xFF163A24.toInt())
-                        mainHandler.post { renderActiveView() }
-                    }.onFailure { err ->
-                        appendLog("microG auth error: ${err.message}")
-                        showBanner("microG auth error: ${err.message}", 0xFF4D1A1A.toInt())
+                    when (val outcome = microGBridge.fetchMicroGPlayToken(this@MainActivity)) {
+                        is MicroGTokenOutcome.Success -> {
+                            val gsf = microGBridge.readGsfIdHex()
+                            val finalTok = if (outcome.token.startsWith("aas_et/")) {
+                                val ex = FerroNative.nativeExchangeGoogleToken(outcome.email, outcome.token, gsf, profile.sdkInt)
+                                if (!ex.startsWith("ERR:")) JSONObject(ex).optString("authToken", outcome.token) else outcome.token
+                            } else {
+                                outcome.token
+                            }
+                            prefs.playAuthEmail = outcome.email
+                            prefs.playAuthToken = finalTok
+                            prefs.playGsfId = gsf
+                            prefs.playAuthMode = "GOOGLE_ACCOUNT"
+                            appendLog("Google Account Play session active: ${outcome.email}")
+                            showBanner("Google Account Play session active: ${outcome.email}", 0xFF163A24.toInt())
+                            mainHandler.post { renderActiveView() }
+                        }
+                        is MicroGTokenOutcome.NeedsConsent -> {
+                            mainHandler.post {
+                                outcome.intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                runCatching { startActivity(outcome.intent) }
+                                showBanner("Approve microG Play permission on screen, then press '3. Use Google Account' again", 0xFF1F3A5F.toInt())
+                            }
+                        }
+                        is MicroGTokenOutcome.Failure -> {
+                            appendLog("microG auth error: ${outcome.reason}")
+                            showBanner("microG auth error: ${outcome.reason}", 0xFF4D1A1A.toInt())
+                        }
                     }
                 }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
             })
         } else {
             playBtnRow.addView(makeTvButton(this, "Sync microG GmsCore (~35 MB)", primary = true) {
                 syncObtainiumOnly()
                 showBanner("Syncing microG Services Core + Companion—install both from Home!", 0xFF1F3A5F.toInt())
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
+            })
+        }
+        if (prefs.playAuthToken.isNotBlank()) {
+            playBtnRow.addView(makeTvButton(this, "Sign Out") {
+                prefs.playAuthEmail = ""
+                prefs.playAuthToken = ""
+                prefs.playAuthMode = "NONE"
+                showBanner("Cleared Play session", 0xFF1F3A5F.toInt())
+                renderActiveView()
             })
         }
         playBox.addView(playBtnRow)
 
+        // Mode B: Anonymous Aurora Dispenser
         val auroraInput = makeTvEditText(this, "https://auroraoss.com/api/auth", prefs.auroraDispenserUrl)
-        playBox.addView(buildInputActionRow(auroraInput, "Aurora Dispenser Login") {
+        playBox.addView(buildInputActionRow(auroraInput, "Anonymous Login") {
             hideKeyboard(auroraInput)
             val u = auroraInput.text.toString().trim()
             prefs.auroraDispenserUrl = u
-            showBanner("Requesting Aurora anonymous TV session...", 0xFF1F3A5F.toInt())
+            showBanner("Requesting anonymous Android TV Play session...", 0xFF1F3A5F.toInt())
             syncWorker.execute {
                 val raw = FerroNative.nativeAcquireAuroraSession(u, profile.model, profile.sdkInt, profile.abisCsv)
                 if (raw.startsWith("ERR:")) {
-                    appendLog("Aurora error: $raw")
+                    appendLog("Anonymous dispenser error: $raw")
                     showBanner(raw, 0xFF4D1A1A.toInt())
                 } else {
                     val obj = JSONObject(raw)
@@ -876,10 +1154,39 @@ class MainActivity : Activity() {
                     prefs.playAuthEmail = email
                     prefs.playAuthToken = obj.optString("authToken")
                     prefs.playGsfId = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
-                    prefs.playAuthMode = "AURORA_ANON"
-                    appendLog("Aurora TV session active: $email")
-                    showBanner("Aurora TV session active: $email", 0xFF163A24.toInt())
+                    prefs.playAuthMode = "ANONYMOUS"
+                    appendLog("Anonymous Play session active: $email")
+                    showBanner("Anonymous Play session active: $email", 0xFF163A24.toInt())
                     mainHandler.post { renderActiveView() }
+                }
+            }
+        })
+
+        // Mode C: Direct Google AAS / OAuth Token Paste (for headless Google login without microG UI)
+        val aasInput = makeTvEditText(this, "Optional: paste Google AAS token (aas_et/...) for direct Google Play login")
+        playBox.addView(buildInputActionRow(aasInput, "Login with AAS Token") {
+            hideKeyboard(aasInput)
+            val tok = aasInput.text.toString().trim()
+            if (tok.isNotEmpty()) {
+                showBanner("Exchanging Google AAS token for Play session...", 0xFF1F3A5F.toInt())
+                syncWorker.execute {
+                    val gsf = microGBridge.readGsfIdHex()
+                    val raw = FerroNative.nativeExchangeGoogleToken("", tok, gsf, profile.sdkInt)
+                    if (raw.startsWith("ERR:")) {
+                        showBanner(raw, 0xFF4D1A1A.toInt())
+                    } else {
+                        val obj = JSONObject(raw)
+                        val email = obj.optString("email", "google-account")
+                        prefs.playAuthEmail = email
+                        prefs.playAuthToken = obj.optString("authToken")
+                        prefs.playGsfId = gsf
+                        prefs.playAuthMode = "GOOGLE_ACCOUNT"
+                        mainHandler.post {
+                            aasInput.setText("")
+                            renderActiveView()
+                        }
+                        showBanner("Google Account Play session active: $email", 0xFF163A24.toInt())
+                    }
                 }
             }
         })
@@ -1383,38 +1690,18 @@ class MainActivity : Activity() {
     }
 
     private fun enqueueAppInstall(app: StoreApp) {
+        val isPlayApp = app.source == CatalogSource.PLAY || app.downloadUrl.startsWith("play://")
+        if (isPlayApp && prefs.playAuthToken.isBlank()) {
+            showPlayAuthModal("Sign in with an Anonymous session or Google Account to install ${app.name} from Play Store.") {
+                enqueueAppInstall(app)
+            }
+            return
+        }
         showBanner("Queued ${app.name}...", 0xFF1F3A5F.toInt())
         installWorker.execute {
-            val res = if (app.source == CatalogSource.PLAY || app.downloadUrl.startsWith("play://")) {
-                var token = prefs.playAuthToken
-                var gsf = prefs.playGsfId
-                if (token.isBlank()) {
-                    val mgRes = microGBridge.fetchMicroGPlayToken(this@MainActivity)
-                    if (mgRes.isSuccess) {
-                        val (email, mgToken) = mgRes.getOrThrow()
-                        token = mgToken
-                        gsf = microGBridge.readGsfIdHex()
-                        prefs.playAuthEmail = email
-                        prefs.playAuthToken = token
-                        prefs.playGsfId = gsf
-                        prefs.playAuthMode = "MICROG_ACCOUNT"
-                    } else {
-                        val sessRaw = FerroNative.nativeAcquireAuroraSession(
-                            prefs.auroraDispenserUrl,
-                            profile.model,
-                            profile.sdkInt,
-                            profile.abisCsv
-                        )
-                        if (!sessRaw.startsWith("ERR:")) {
-                            val obj = JSONObject(sessRaw)
-                            token = obj.optString("authToken")
-                            gsf = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
-                            prefs.playAuthEmail = obj.optString("email", "anonymous@aurora")
-                            prefs.playAuthToken = token
-                            prefs.playGsfId = gsf
-                        }
-                    }
-                }
+            val res = if (isPlayApp) {
+                val token = prefs.playAuthToken
+                val gsf = prefs.playGsfId
                 FerroNative.nativePlayInstall(
                     filesDir.absolutePath,
                     prefs.adbHost,

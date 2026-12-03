@@ -15,36 +15,76 @@ pub struct AuroraSessionDto {
     pub dispenser_url: String,
 }
 
-/// Acquires an anonymous Play session token from an Aurora token dispenser using an
-/// Android TV (Chromecast with Google TV / Leanback) hardware spoof profile.
-/// Reports exact HTTP status/body from the configured endpoint without masking it behind
-/// dead hostnames.
-pub fn acquire_aurora_session(
-    dispenser_url: &str,
-    model: &str,
-    sdk_int: i32,
-    supported_abis: &[String],
-) -> Result<AuroraSessionDto, String> {
-    let payload = serde_json::json!({
+fn build_aurora_device_properties(model: &str, sdk_int: i32, supported_abis: &[String]) -> String {
+    let platforms = if supported_abis.is_empty() {
+        "armeabi-v7a,armeabi".to_string()
+    } else {
+        supported_abis.join(",")
+    };
+    let release = match sdk_int {
+        28 => "9",
+        29 => "10",
+        30 => "11",
+        31 => "12",
+        32 => "12L",
+        33 => "13",
+        34 => "14",
+        35 => "15",
+        _ => "11",
+    };
+
+    serde_json::json!({
         "UserReadableName": format!("Android TV ({model})"),
         "Build.HARDWARE": "amlogic",
+        "Build.RADIO": "unknown",
         "Build.BOOTLOADER": "unknown",
         "Build.BRAND": "google",
         "Build.DEVICE": "sabrina",
         "Build.MODEL": "Chromecast",
         "Build.MANUFACTURER": "Google",
         "Build.PRODUCT": "sabrina_prod",
+        "Build.ID": "STTE.220920.016.H1",
+        "Build.TAGS": "release-keys",
+        "Build.TYPE": "user",
+        "Build.FINGERPRINT": format!("google/sabrina_prod/sabrina:{release}/STTE.220920.016.H1/9214957:user/release-keys"),
+        "Build.DISPLAY": format!("STTE.220920.016.H1 release-keys"),
+        "Build.VERSION.RELEASE": release,
         "Build.VERSION.SDK_INT": sdk_int.to_string(),
-        "Platforms": supported_abis.join(","),
-        "Features": "android.software.leanback,android.hardware.type.television,android.hardware.wifi,android.hardware.faketouch"
+        "GSF.version": "240812037",
+        "Vending.version": "84022636",
+        "Vending.versionString": "40.2.26-31 [0] [PR] 616849621",
+        "Screen.Density": "320",
+        "Screen.Width": "1920",
+        "Screen.Height": "1080",
+        "Platforms": platforms,
+        "SharedLibraries": "android.test.base,org.apache.http.legacy,com.google.android.gms",
+        "Features": "android.software.leanback,android.hardware.type.television,android.hardware.wifi,android.hardware.faketouch,android.hardware.bluetooth",
+        "Locales": "en_US,en_IN",
+        "GL.Version": "196610",
+        "GL.Extensions": "GL_OES_EGL_image,GL_OES_compressed_ETC1_RGB8_texture,GL_OES_depth24",
+        "Client": "android-google",
+        "Roaming": "mobile-notroaming",
+        "TimeZone": "Asia/Kolkata",
+        "CellOperator": "310",
+        "SimOperator": "38"
     })
-    .to_string();
+    .to_string()
+}
 
+/// Acquires an anonymous Play session token from an Aurora token dispenser using a complete
+/// Android TV (Chromecast with Google TV / Leanback) device properties profile.
+pub fn acquire_aurora_session(
+    dispenser_url: &str,
+    model: &str,
+    sdk_int: i32,
+    supported_abis: &[String],
+) -> Result<AuroraSessionDto, String> {
     let url = dispenser_url.trim();
     if !url.starts_with("http") {
         return Err("Invalid dispenser URL".to_string());
     }
 
+    let payload = build_aurora_device_properties(model, sdk_int, supported_abis);
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(12))
         .timeout_read(Duration::from_secs(25))
@@ -53,19 +93,31 @@ pub fn acquire_aurora_session(
 
     let resp = match agent
         .post(url)
-        .set("Content-Type", "application/json")
+        .set("Content-Type", "application/json; charset=utf-8")
         .set("Accept", "application/json")
         .send_string(&payload)
     {
         Ok(r) => r,
-        Err(ureq::Error::Status(code, _)) => {
-            return Err(format!(
-                "Aurora dispenser returned HTTP {code} — use '2. Sign in Google (microG)' right below for direct Play access"
-            ));
+        Err(ureq::Error::Status(code, r)) => {
+            let body_snippet: String = r
+                .into_string()
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(120)
+                .collect();
+            // Some self-hosted Aurora dispensers accept GET /api/auth with default profile
+            if let Ok(get_resp) = agent.get(url).set("Accept", "application/json").call() {
+                get_resp
+            } else {
+                return Err(format!(
+                    "Aurora dispenser HTTP {code} ({body_snippet}) — try a custom dispenser URL or sign in with your Google Account"
+                ));
+            }
         }
         Err(e) => {
             return Err(format!(
-                "Aurora dispenser unreachable ({e}) — use '2. Sign in Google (microG)' right below"
+                "Aurora dispenser unreachable ({e}) — check network or sign in with your Google Account"
             ));
         }
     };
@@ -83,7 +135,7 @@ pub fn acquire_aurora_session(
         .unwrap_or("")
         .to_string();
     if auth.is_empty() {
-        return Err("Dispenser returned empty auth token — switch to microG Google Account".to_string());
+        return Err("Dispenser returned empty auth token — try Google Account sign-in".to_string());
     }
     let email = val
         .get("email")
@@ -105,6 +157,74 @@ pub fn acquire_aurora_session(
     })
 }
 
+/// Exchanges a Google AAS token (`aas_et/...`) or OAuth token directly against Google's
+/// `android.clients.google.com/auth` endpoint for a Play FDFE bearer token.
+pub fn exchange_google_token_for_play(
+    email: &str,
+    aas_or_oauth_token: &str,
+    gsf_id: &str,
+    sdk_int: i32,
+) -> Result<AuroraSessionDto, String> {
+    let raw_tok = aas_or_oauth_token.trim();
+    if raw_tok.is_empty() {
+        return Err("Token is empty".to_string());
+    }
+    let clean_email = if email.trim().is_empty() {
+        "user@gmail.com"
+    } else {
+        email.trim()
+    };
+
+    let mut form = format!(
+        "accountType=HOSTED_OR_GOOGLE&Email={}&Token={}&has_permission=1&service={}&source=android&app=com.android.vending&client_sig=38918a453d07199354f8b19af05ec6562ced5788&device_country=in&operatorCountry=in&lang=en_US&sdk_version={sdk_int}",
+        percent_encode(clean_email),
+        percent_encode(raw_tok),
+        percent_encode("oauth2:https://www.googleapis.com/auth/googleplay")
+    );
+    if !gsf_id.trim().is_empty() {
+        form.push_str(&format!("&androidId={}", percent_encode(gsf_id.trim())));
+    }
+
+    let resp = api_agent()
+        .post("https://android.clients.google.com/auth")
+        .set("Content-Type", "application/x-www-form-urlencoded")
+        .set("User-Agent", "GoogleAuth/1.4 (sabrina STTE.220920.016.H1)")
+        .send_string(&form)
+        .map_err(|e| format!("Google Auth exchange failed: {e}"))?;
+
+    let text = resp
+        .into_string()
+        .map_err(|e| format!("Google Auth read error: {e}"))?;
+
+    let mut auth_token = String::new();
+    let mut resolved_email = clean_email.to_string();
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("Auth=") {
+            auth_token = v.trim().to_string();
+        } else if let Some(e) = line.strip_prefix("Email=") {
+            if !e.trim().is_empty() {
+                resolved_email = e.trim().to_string();
+            }
+        }
+    }
+
+    if auth_token.is_empty() {
+        // If the caller already passed a valid Play bearer token, use it directly
+        if !raw_tok.starts_with("aas_et/") && raw_tok.len() > 30 {
+            auth_token = raw_tok.to_string();
+        } else {
+            return Err("Google Auth did not return a Play Auth= token (check AAS token / GSF ID)".to_string());
+        }
+    }
+
+    Ok(AuroraSessionDto {
+        email: resolved_email,
+        auth_token,
+        gsf_id: gsf_id.trim().to_string(),
+        dispenser_url: "google-direct".to_string(),
+    })
+}
+
 fn apply_fdfe_headers(
     req: ureq::Request,
     auth_token: &str,
@@ -112,7 +232,7 @@ fn apply_fdfe_headers(
     sdk_int: i32,
 ) -> ureq::Request {
     let ua = format!(
-        "Android-FDFE/1.0 (api={sdk_int}; pack=com.android.vending; sdk={sdk_int}; dev=sabrina; hardware=amlogic; product=sabrina_prod; vcode=82451210; vname=24.5.12-21 [0] [PR] 362834416)"
+        "Android-FDFE/1.0 (api={sdk_int}; pack=com.android.vending; sdk={sdk_int}; dev=sabrina; hardware=amlogic; product=sabrina_prod; vcode=84022636; vname=40.2.26-31 [0] [PR] 616849621)"
     );
     let mut r = req
         .set("Authorization", &format!("Bearer {}", auth_token.trim()))
@@ -135,7 +255,7 @@ pub fn play_search(
     supported_abis: &[String],
 ) -> Result<Vec<StoreAppDto>, String> {
     if auth_token.trim().is_empty() {
-        return Err("No Play session active — open Sources to sign in via microG or Aurora".to_string());
+        return Err("No Play session active — open Sources to sign in (Anonymous or Google Account)".to_string());
     }
     let encoded_q = percent_encode(query.trim());
     let url = format!("https://android.clients.google.com/fdfe/search?c=3&q={encoded_q}");
@@ -234,7 +354,7 @@ pub fn play_download_and_install(
     mut on_progress: impl FnMut(&str, i64, i64),
 ) -> Result<String, String> {
     if auth_token.trim().is_empty() {
-        return Err("No Play session active — open Sources to sign in via microG or Aurora".to_string());
+        return Err("No Play session active — open Sources to sign in (Anonymous or Google Account)".to_string());
     }
     let key_pair = AdbKeyPair::load_or_create(key_dir)?;
     let agent = api_agent();

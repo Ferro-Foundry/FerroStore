@@ -16,6 +16,12 @@ data class MicroGStatus(
     val googleAccounts: List<String>
 )
 
+sealed interface MicroGTokenOutcome {
+    data class Success(val email: String, val token: String) : MicroGTokenOutcome
+    data class NeedsConsent(val intent: Intent) : MicroGTokenOutcome
+    data class Failure(val reason: String) : MicroGTokenOutcome
+}
+
 class MicroGAuthBridge(private val context: Context) {
 
     fun inspect(): MicroGStatus {
@@ -81,7 +87,7 @@ class MicroGAuthBridge(private val context: Context) {
         }.getOrDefault(false)
 
         if (launchedDirect) {
-            onDone("Opened microG Google sign-in — sign in, then press '3. Activate Play Session'")
+            onDone("Opened microG Google sign-in — sign in, then press 'Activate Google Account'")
             return
         }
 
@@ -95,7 +101,7 @@ class MicroGAuthBridge(private val context: Context) {
                 { future ->
                     val msg = runCatching {
                         future.result
-                        "Google account added — press '3. Activate Play Session'"
+                        "Google account added — press 'Activate Google Account'"
                     }.getOrElse { err ->
                         "Sign-in closed: ${err.message}"
                     }
@@ -108,31 +114,36 @@ class MicroGAuthBridge(private val context: Context) {
         }
     }
 
-    fun fetchMicroGPlayToken(activity: Activity): Result<Pair<String, String>> {
-        return runCatching {
-            val am = AccountManager.get(context)
-            val accounts = am.getAccountsByType("com.google")
-            val account = accounts.firstOrNull()
-                ?: error("No Google account signed into microG yet — press '2. Sign in Google (microG)' first")
+    fun fetchMicroGPlayToken(activity: Activity): MicroGTokenOutcome {
+        val am = AccountManager.get(context)
+        val accounts = runCatching { am.getAccountsByType("com.google") }.getOrDefault(emptyArray())
+        val account = accounts.firstOrNull()
+            ?: return MicroGTokenOutcome.Failure("No Google account signed into microG yet — press 'Sign in Google (microG)' first")
 
-            val scopes = listOf(
-                "oauth2:https://www.googleapis.com/auth/googleplay",
-                "androidmarket"
-            )
-            var lastErr: Throwable? = null
-            for (scope in scopes) {
-                try {
-                    val bundle = am.getAuthToken(account, scope, null, activity, null, null).result
-                    val token = bundle?.getString(AccountManager.KEY_AUTHTOKEN).orEmpty()
-                    if (token.isNotBlank()) {
-                        return@runCatching (account.name to token)
-                    }
-                } catch (t: Throwable) {
-                    lastErr = t
+        val scopes = listOf(
+            "oauth2:https://www.googleapis.com/auth/googleplay",
+            "oauth2:https://www.googleapis.com/auth/androidmarket",
+            "androidmarket",
+            "ac2dm"
+        )
+        var lastErr = "microG returned an empty Play token"
+        for (scope in scopes) {
+            try {
+                val bundle = am.getAuthToken(account, scope, null, activity, null, null).result
+                val token = bundle?.getString(AccountManager.KEY_AUTHTOKEN).orEmpty()
+                if (token.isNotBlank()) {
+                    return MicroGTokenOutcome.Success(account.name, token)
                 }
+                @Suppress("DEPRECATION")
+                val consentIntent = bundle?.getParcelable<Intent>(AccountManager.KEY_INTENT)
+                if (consentIntent != null) {
+                    return MicroGTokenOutcome.NeedsConsent(consentIntent)
+                }
+            } catch (t: Throwable) {
+                lastErr = t.message ?: t.javaClass.simpleName
             }
-            throw (lastErr ?: IllegalStateException("microG returned an empty Play token"))
         }
+        return MicroGTokenOutcome.Failure(lastErr)
     }
 
     private fun isPackagePresent(pm: android.content.pm.PackageManager, pkg: String): Boolean {

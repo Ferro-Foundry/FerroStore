@@ -71,6 +71,13 @@ object FerroNative {
         abisCsv: String
     ): String
 
+    external fun nativeExchangeGoogleToken(
+        email: String,
+        aasToken: String,
+        gsfId: String,
+        sdkInt: Int
+    ): String
+
     external fun nativePlaySearch(
         authToken: String,
         gsfId: String,

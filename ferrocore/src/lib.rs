@@ -375,3 +375,27 @@ pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeP
     };
     to_jstring(&mut env, &out)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeExchangeGoogleToken<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    email: JString<'local>,
+    aas_token: JString<'local>,
+    gsf_id: JString<'local>,
+    sdk_int: jint,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let em = jstr_to_string(&mut env, &email)?;
+        let tok = jstr_to_string(&mut env, &aas_token)?;
+        let gsf = jstr_to_string(&mut env, &gsf_id)?;
+        let session = crate::playstore::exchange_google_token_for_play(&em, &tok, &gsf, sdk_int)?;
+        serde_json::to_string(&session).map_err(|e| format!("JSON encode failed: {e}"))
+    })();
+
+    let out = match res {
+        Ok(json) => json,
+        Err(e) => format!("ERR: {e}"),
+    };
+    to_jstring(&mut env, &out)
+}
