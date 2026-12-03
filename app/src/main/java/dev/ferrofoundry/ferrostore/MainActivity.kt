@@ -100,7 +100,7 @@ class MainActivity : Activity() {
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.6.0-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.6.1-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncOnStartup = true)
@@ -218,6 +218,8 @@ class MainActivity : Activity() {
             text = "ADB ${prefs.adbHost}:${prefs.adbPort}"
             textSize = 11f
             typeface = FerroType.BODY
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(FerroPalette.MUTED)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             background = makeGlassSurface(0x88161E2C.toInt(), 0x88101622.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(999).toFloat())
@@ -548,6 +550,8 @@ class MainActivity : Activity() {
     private fun showBanner(message: String, topColor: Int, bottomColor: Int = topColor) {
         mainHandler.post {
             statusBanner.text = message
+            statusBanner.maxLines = 2
+            statusBanner.ellipsize = android.text.TextUtils.TruncateAt.END
             statusBanner.background = makeGlassSurface(
                 topColor,
                 bottomColor,
@@ -556,7 +560,7 @@ class MainActivity : Activity() {
                 dp(999).toFloat()
             )
             statusBanner.visibility = View.VISIBLE
-            railStatusView.text = if (syncBusy) syncStatus else "ADB ${prefs.adbHost}:${prefs.adbPort}"
+            railStatusView.text = if (syncBusy) "Syncing catalogs..." else "ADB ${prefs.adbHost}:${prefs.adbPort}"
         }
     }
 

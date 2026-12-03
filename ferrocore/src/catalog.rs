@@ -40,19 +40,30 @@ pub struct TrackedRepoInput {
     pub asset_filter: String,
 }
 
+/// Resolves hostnames preferring IPv4 sockets first so dual-stack networks with broken
+/// IPv6 routing (common on Jio Fiber / Jio STBs) connect immediately without hanging.
+fn ipv4_first_resolver(addr: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    use std::net::ToSocketAddrs;
+    let mut addrs: Vec<std::net::SocketAddr> = addr.to_socket_addrs()?.collect();
+    addrs.sort_by_key(|a| if a.is_ipv4() { 0 } else { 1 });
+    Ok(addrs)
+}
+
 pub fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(55))
+        .resolver(ipv4_first_resolver)
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(40))
         .user_agent("F-Droid 1.21.0")
         .build()
 }
 
 pub fn api_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(12))
-        .timeout_read(Duration::from_secs(25))
-        .user_agent("FerroStoreTV/0.5 (Obtainium-Compat)")
+        .resolver(ipv4_first_resolver)
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(20))
+        .user_agent("FerroStoreTV/0.6 (Obtainium-Compat)")
         .build()
 }
 
@@ -72,6 +83,16 @@ fn de_uses_sdk_or_null<'de, D: Deserializer<'de>>(d: D) -> Result<RawUsesSdk, D:
     Ok(Option::<RawUsesSdk>::deserialize(d)?.unwrap_or_default())
 }
 
+fn mirror_candidates(clean_base: &str) -> Vec<String> {
+    let mut bases = vec![clean_base.to_string()];
+    if clean_base.contains("apt.izzysoft.de/fdroid/repo") {
+        bases.push("https://izzyondroid.org/repo".to_string());
+    } else if clean_base == "https://f-droid.org/repo" {
+        bases.push("https://mirror.cyberbits.eu/fdroid/repo".to_string());
+    }
+    bases
+}
+
 pub fn fetch_fdroid_repo_streaming(
     repo_name: &str,
     base_url: &str,
@@ -79,48 +100,62 @@ pub fn fetch_fdroid_repo_streaming(
     supported_abis: &[String],
     mut on_status: impl FnMut(&str),
 ) -> Result<Vec<StoreAppDto>, String> {
-    let clean_base = base_url.trim_end_matches('/');
-    let index_v2_url = format!("{clean_base}/index-v2.json");
-    on_status(&format!("Connecting to {repo_name} (index-v2)..."));
-
+    let primary_base = base_url.trim_end_matches('/');
     let agent = http_agent();
-    match agent
-        .get(&index_v2_url)
-        .set("Accept", "application/json")
-        .call()
-    {
-        Ok(resp) => {
-            let reader = BufReader::with_capacity(32 * 1024, resp.into_reader());
-            let mut deserializer = serde_json::Deserializer::from_reader(reader);
-            let mut out = Vec::new();
-            let seed = RootIndexSeed {
-                repo_name,
-                base_url: clean_base,
-                sdk_int,
-                supported_abis,
-                out: &mut out,
-                on_status: &mut on_status,
-            };
-            match seed.deserialize(&mut deserializer) {
-                Ok(()) => {
-                    on_status(&format!("{repo_name}: indexed {} compatible apps", out.len()));
-                    return Ok(out);
-                }
-                Err(v2_err) => {
-                    on_status(&format!(
-                        "{repo_name}: index-v2 issue ({v2_err}), trying index-v1.jar..."
-                    ));
+    let mut last_err = String::from("Connection failed");
+
+    for (idx, clean_base) in mirror_candidates(primary_base).iter().enumerate() {
+        let label = if idx == 0 {
+            repo_name.to_string()
+        } else {
+            format!("{repo_name} (mirror)")
+        };
+        let index_v2_url = format!("{clean_base}/index-v2.json");
+        on_status(&format!("Syncing {label}..."));
+
+        match agent
+            .get(&index_v2_url)
+            .set("Accept", "application/json")
+            .call()
+        {
+            Ok(resp) => {
+                let reader = BufReader::with_capacity(32 * 1024, resp.into_reader());
+                let mut deserializer = serde_json::Deserializer::from_reader(reader);
+                let mut out = Vec::new();
+                let seed = RootIndexSeed {
+                    repo_name,
+                    base_url: clean_base,
+                    sdk_int,
+                    supported_abis,
+                    out: &mut out,
+                    on_status: &mut on_status,
+                };
+                match seed.deserialize(&mut deserializer) {
+                    Ok(()) => {
+                        on_status(&format!("{repo_name}: indexed {} apps", out.len()));
+                        return Ok(out);
+                    }
+                    Err(v2_err) => {
+                        last_err = format!("index-v2 parse error: {v2_err}");
+                        on_status(&format!("{label}: falling back to index-v1..."));
+                    }
                 }
             }
+            Err(http_err) => {
+                last_err = format!("{http_err}");
+                on_status(&format!("{label}: trying index-v1..."));
+            }
         }
-        Err(http_err) => {
-            on_status(&format!(
-                "{repo_name}: index-v2 HTTP ({http_err}), trying index-v1.jar..."
-            ));
+
+        match fetch_fdroid_v1_jar(repo_name, clean_base, sdk_int, supported_abis, &mut on_status) {
+            Ok(apps) => return Ok(apps),
+            Err(v1_err) => {
+                last_err = v1_err;
+            }
         }
     }
 
-    fetch_fdroid_v1_jar(repo_name, clean_base, sdk_int, supported_abis, &mut on_status)
+    Err(format!("{repo_name}: {last_err}"))
 }
 
 fn fetch_fdroid_v1_jar(
