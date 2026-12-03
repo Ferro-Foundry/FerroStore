@@ -9,6 +9,7 @@ import dev.ferrofoundry.ferrostore.model.FDroidRepoConfig
 import dev.ferrofoundry.ferrostore.model.StoreApp
 import dev.ferrofoundry.ferrostore.model.TrackedGitHubRepo
 import dev.ferrofoundry.ferrostore.model.TvCompatTier
+import org.json.JSONArray
 
 class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -93,16 +94,18 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             )
         }
 
-        val defaultGitHub = listOf(
+        val defaultObtainium = listOf(
             TrackedGitHubRepo("yuliskov/SmartTube", "com.teamsmart.videomanager.tv", "SmartTube", "Media & Streaming", TvCompatTier.TV_NATIVE),
             TrackedGitHubRepo("jellyfin/jellyfin-androidtv", "org.jellyfin.androidtv", "Jellyfin for Android TV", "Media & Streaming", TvCompatTier.TV_NATIVE),
             TrackedGitHubRepo("nova-video-player/aos-AVP", "org.courville.nova", "Nova Video Player", "Media & Streaming", TvCompatTier.TV_NATIVE),
             TrackedGitHubRepo("truefedex/tv-bro", "com.phlox.tvwebbrowser", "TV Bro Browser", "Internet & TV", TvCompatTier.TV_NATIVE),
             TrackedGitHubRepo("theothernt/AerialViews", "com.neilturner.aerialviews", "Aerial Views", "TV Utilities", TvCompatTier.TV_NATIVE),
             TrackedGitHubRepo("localsend/localsend", "org.localsend.localsend_app", "LocalSend", "Tools & Transfer", TvCompatTier.TV_COMPATIBLE),
-            TrackedGitHubRepo("ImranR98/Obtainium", "dev.imranr.obtainium", "Obtainium", "Tools & Transfer", TvCompatTier.TV_COMPATIBLE)
+            TrackedGitHubRepo("ImranR98/Obtainium", "dev.imranr.obtainium", "Obtainium", "App Stores & Ecosystem", TvCompatTier.TV_COMPATIBLE),
+            TrackedGitHubRepo("whyorean/AuroraStore", "com.aurora.store", "Aurora Store", "App Stores & Ecosystem", TvCompatTier.TV_COMPATIBLE),
+            TrackedGitHubRepo("microg/GmsCore", "com.google.android.gms", "microG Services Core", "App Stores & Ecosystem", TvCompatTier.TV_COMPATIBLE)
         )
-        for (gh in defaultGitHub) {
+        for (gh in defaultObtainium) {
             db.insertWithOnConflict(
                 "github_repos",
                 null,
@@ -124,39 +127,55 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         db.beginTransaction()
         try {
             db.delete("apps", "source = ? AND repo_name = ?", arrayOf(source.name, repoName))
-            val stmt = db.compileStatement(
-                """
-                INSERT OR REPLACE INTO apps (
-                    package_name, source, repo_name, name, summary, description, category,
-                    version_name, version_code, download_url, sha256, size_bytes,
-                    icon_url, compat_tier, abis, min_sdk, updated_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """.trimIndent()
-            )
-            for (app in apps) {
-                stmt.clearBindings()
-                stmt.bindString(1, app.packageName)
-                stmt.bindString(2, app.source.name)
-                stmt.bindString(3, app.repoName)
-                stmt.bindString(4, app.name)
-                stmt.bindString(5, app.summary)
-                stmt.bindString(6, app.description)
-                stmt.bindString(7, app.category)
-                stmt.bindString(8, app.versionName)
-                stmt.bindLong(9, app.versionCode)
-                stmt.bindString(10, app.downloadUrl)
-                stmt.bindString(11, app.sha256)
-                stmt.bindLong(12, app.sizeBytes)
-                stmt.bindString(13, app.iconUrl)
-                stmt.bindString(14, app.compatTier.name)
-                stmt.bindString(15, app.abis)
-                stmt.bindLong(16, app.minSdk.toLong())
-                stmt.bindLong(17, app.updatedEpochMs)
-                stmt.executeInsert()
-            }
+            insertAppsInternal(db, apps)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
+        }
+    }
+
+    fun upsertApps(apps: List<StoreApp>) {
+        if (apps.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            insertAppsInternal(db, apps)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun insertAppsInternal(db: SQLiteDatabase, apps: List<StoreApp>) {
+        val stmt = db.compileStatement(
+            """
+            INSERT OR REPLACE INTO apps (
+                package_name, source, repo_name, name, summary, description, category,
+                version_name, version_code, download_url, sha256, size_bytes,
+                icon_url, compat_tier, abis, min_sdk, updated_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """.trimIndent()
+        )
+        for (app in apps) {
+            stmt.clearBindings()
+            stmt.bindString(1, app.packageName)
+            stmt.bindString(2, app.source.name)
+            stmt.bindString(3, app.repoName)
+            stmt.bindString(4, app.name)
+            stmt.bindString(5, app.summary)
+            stmt.bindString(6, app.description)
+            stmt.bindString(7, app.category)
+            stmt.bindString(8, app.versionName)
+            stmt.bindLong(9, app.versionCode)
+            stmt.bindString(10, app.downloadUrl)
+            stmt.bindString(11, app.sha256)
+            stmt.bindLong(12, app.sizeBytes)
+            stmt.bindString(13, app.iconUrl)
+            stmt.bindString(14, app.compatTier.name)
+            stmt.bindString(15, app.abis)
+            stmt.bindLong(16, app.minSdk.toLong())
+            stmt.bindLong(17, app.updatedEpochMs)
+            stmt.executeInsert()
         }
     }
 
@@ -198,9 +217,16 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         val result = ArrayList<StoreApp>()
         cursor.use { c ->
             while (c.moveToNext()) {
+                val srcName = c.getString(1)
+                val src = when (srcName) {
+                    "GITHUB", "OBTAINIUM" -> CatalogSource.OBTAINIUM
+                    "PLAY", "AURORA" -> CatalogSource.PLAY
+                    "DIRECT" -> CatalogSource.DIRECT
+                    else -> CatalogSource.FDROID
+                }
                 result += StoreApp(
                     packageName = c.getString(0),
-                    source = runCatching { CatalogSource.valueOf(c.getString(1)) }.getOrDefault(CatalogSource.FDROID),
+                    source = src,
                     repoName = c.getString(2),
                     name = c.getString(3),
                     summary = c.getString(4),
@@ -239,22 +265,47 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         return result
     }
 
-    fun addGitHubRepo(ownerRepo: String, displayName: String = "", category: String = "Custom GitHub") {
-        val clean = ownerRepo.trim().removePrefix("https://github.com/").trim('/')
-        if (!clean.contains('/')) return
+    fun addGitHubRepo(
+        ownerRepo: String,
+        displayName: String = "",
+        packageName: String = "",
+        category: String = "Obtainium"
+    ) {
+        val clean = normalizeRepoSpec(ownerRepo)
+        if (clean.isEmpty()) return
+        val pkg = packageName.ifBlank { "obt.${clean.replace('/', '.').replace(':', '.').lowercase()}" }
+        val label = displayName.ifBlank { clean.substringAfterLast('/') }
         writableDatabase.insertWithOnConflict(
             "github_repos",
             null,
             ContentValues().apply {
                 put("owner_repo", clean)
-                put("package_name", "gh.${clean.replace('/', '.').lowercase()}")
-                put("display_name", displayName.ifBlank { clean.substringAfter('/') })
+                put("package_name", pkg)
+                put("display_name", label)
                 put("category", category)
                 put("compat_tier", TvCompatTier.TV_COMPATIBLE.name)
                 put("enabled", 1)
             },
             SQLiteDatabase.CONFLICT_REPLACE
         )
+    }
+
+    fun importObtainiumJsonArray(parsedJsonArray: String): Int {
+        val arr = JSONArray(parsedJsonArray)
+        var count = 0
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val ownerRepo = o.optString("ownerRepo")
+            if (ownerRepo.isBlank()) continue
+            addGitHubRepo(
+                ownerRepo = ownerRepo,
+                displayName = o.optString("displayName"),
+                packageName = o.optString("packageName"),
+                category = o.optString("category", "Obtainium")
+            )
+            count++
+        }
+        return count
     }
 
     fun removeGitHubRepo(ownerRepo: String) {
@@ -302,8 +353,19 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         )
     }
 
+    private fun normalizeRepoSpec(raw: String): String {
+        val t = raw.trim().trimEnd('/')
+        return when {
+            t.startsWith("https://github.com/") -> t.removePrefix("https://github.com/").split('/').take(2).joinToString("/")
+            t.startsWith("https://gitlab.com/") -> "gitlab:" + t.removePrefix("https://gitlab.com/")
+            t.startsWith("https://codeberg.org/") -> "codeberg:" + t.removePrefix("https://codeberg.org/").split('/').take(2).joinToString("/")
+            t.contains('/') -> t
+            else -> ""
+        }
+    }
+
     companion object {
         private const val DB_NAME = "ferrostore_catalog.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

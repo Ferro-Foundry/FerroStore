@@ -6,9 +6,9 @@ import org.json.JSONObject
 
 enum class CatalogSource(val label: String) {
     FDROID("F-Droid"),
-    GITHUB("GitHub"),
-    DIRECT("Direct URL"),
-    AURORA("Aurora")
+    OBTAINIUM("Obtainium"),
+    PLAY("Play Store"),
+    DIRECT("Direct URL")
 }
 
 enum class TvCompatTier(val badge: String, val sortRank: Int) {
@@ -42,13 +42,20 @@ data class StoreApp(
             val list = ArrayList<StoreApp>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                val srcStr = o.optString("source")
+                val src = when (srcStr) {
+                    "GITHUB", "OBTAINIUM" -> CatalogSource.OBTAINIUM
+                    "PLAY", "AURORA" -> CatalogSource.PLAY
+                    "DIRECT" -> CatalogSource.DIRECT
+                    else -> CatalogSource.FDROID
+                }
                 list += StoreApp(
                     packageName = o.optString("packageName"),
                     name = o.optString("name"),
                     summary = o.optString("summary"),
                     description = o.optString("description"),
                     category = o.optString("category", "Open Source"),
-                    source = runCatching { CatalogSource.valueOf(o.optString("source")) }.getOrDefault(CatalogSource.FDROID),
+                    source = src,
                     repoName = o.optString("repoName"),
                     versionName = o.optString("versionName"),
                     versionCode = o.optLong("versionCode"),

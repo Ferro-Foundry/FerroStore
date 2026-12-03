@@ -22,4 +22,20 @@ class StorePreferences(context: Context) {
         get() = prefs.getString("aurora_dispenser_url", "https://auroraoss.com/api/auth")
             ?: "https://auroraoss.com/api/auth"
         set(value) = prefs.edit().putString("aurora_dispenser_url", value.trim()).apply()
+
+    var playAuthEmail: String
+        get() = prefs.getString("play_auth_email", "") ?: ""
+        set(value) = prefs.edit().putString("play_auth_email", value).apply()
+
+    var playAuthToken: String
+        get() = prefs.getString("play_auth_token", "") ?: ""
+        set(value) = prefs.edit().putString("play_auth_token", value).apply()
+
+    var playGsfId: String
+        get() = prefs.getString("play_gsf_id", "") ?: ""
+        set(value) = prefs.edit().putString("play_gsf_id", value).apply()
+
+    var playAuthMode: String
+        get() = prefs.getString("play_auth_mode", "AURORA_ANON") ?: "AURORA_ANON"
+        set(value) = prefs.edit().putString("play_auth_mode", value).apply()
 }

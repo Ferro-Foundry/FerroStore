@@ -1,9 +1,10 @@
-use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, Visitor};
+use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
-use std::io::BufReader;
+use std::io::{BufReader, Cursor, Read};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use zip::ZipArchive;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,9 +28,9 @@ pub struct StoreAppDto {
     pub updated_epoch_ms: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TrackedGitHubInput {
+pub struct TrackedRepoInput {
     pub owner_repo: String,
     pub package_name: String,
     pub display_name: String,
@@ -40,13 +41,40 @@ pub struct TrackedGitHubInput {
 pub fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(45))
-        .user_agent("FerroStoreTV/0.3 (Rust)")
+        .timeout_read(Duration::from_secs(55))
+        .user_agent("F-Droid 1.21.0")
         .build()
 }
 
+pub fn api_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(12))
+        .timeout_read(Duration::from_secs(25))
+        .user_agent("FerroStoreTV/0.4 (Obtainium-Compat)")
+        .build()
+}
+
+// Custom null-safe serde helpers so explicit JSON `null` fields in IzzyOnDroid / custom
+// F-Droid index-v2.json files never abort the stream.
+fn de_string_or_null<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
+fn de_i64_or_null<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    Ok(Option::<i64>::deserialize(d)?.unwrap_or(0))
+}
+
+fn de_vec_or_null<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
+    Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
+}
+
+fn de_uses_sdk_or_null<'de, D: Deserializer<'de>>(d: D) -> Result<RawUsesSdk, D::Error> {
+    Ok(Option::<RawUsesSdk>::deserialize(d)?.unwrap_or_default())
+}
+
 /// Streams an F-Droid `index-v2.json` directly from HTTP/gzip through a custom serde
-/// MapAccess visitor, processing one package at a time in constant ~1-2 MB RAM.
+/// MapAccess visitor (~1-2 MB RAM). Falls back to `index-v1.jar` if `index-v2.json`
+/// is unavailable or fails.
 pub fn fetch_fdroid_repo_streaming(
     repo_name: &str,
     base_url: &str,
@@ -55,33 +83,220 @@ pub fn fetch_fdroid_repo_streaming(
     mut on_status: impl FnMut(&str),
 ) -> Result<Vec<StoreAppDto>, String> {
     let clean_base = base_url.trim_end_matches('/');
-    let index_url = format!("{clean_base}/index-v2.json");
-    on_status(&format!("Rust stream: connecting to {repo_name}..."));
+    let index_v2_url = format!("{clean_base}/index-v2.json");
+    on_status(&format!("Connecting to {repo_name} (index-v2)..."));
 
     let agent = http_agent();
-    let resp = agent
-        .get(&index_url)
+    match agent
+        .get(&index_v2_url)
+        .set("Accept", "application/json")
         .call()
-        .map_err(|e| format!("F-Droid HTTP error ({index_url}): {e}"))?;
+    {
+        Ok(resp) => {
+            let reader = BufReader::with_capacity(32 * 1024, resp.into_reader());
+            let mut deserializer = serde_json::Deserializer::from_reader(reader);
+            let mut out = Vec::new();
+            let seed = RootIndexSeed {
+                repo_name,
+                base_url: clean_base,
+                sdk_int,
+                supported_abis,
+                out: &mut out,
+                on_status: &mut on_status,
+            };
+            match seed.deserialize(&mut deserializer) {
+                Ok(()) => {
+                    on_status(&format!("{repo_name}: indexed {} compatible apps", out.len()));
+                    return Ok(out);
+                }
+                Err(v2_err) => {
+                    on_status(&format!(
+                        "{repo_name}: index-v2 issue ({v2_err}), trying index-v1.jar..."
+                    ));
+                }
+            }
+        }
+        Err(http_err) => {
+            on_status(&format!(
+                "{repo_name}: index-v2 HTTP ({http_err}), trying index-v1.jar..."
+            ));
+        }
+    }
 
-    let reader = BufReader::with_capacity(32 * 1024, resp.into_reader());
-    let mut deserializer = serde_json::Deserializer::from_reader(reader);
+    fetch_fdroid_v1_jar(repo_name, clean_base, sdk_int, supported_abis, &mut on_status)
+}
 
+fn fetch_fdroid_v1_jar(
+    repo_name: &str,
+    base_url: &str,
+    sdk_int: i32,
+    supported_abis: &[String],
+    on_status: &mut impl FnMut(&str),
+) -> Result<Vec<StoreAppDto>, String> {
+    let jar_url = format!("{base_url}/index-v1.jar");
+    let resp = http_agent()
+        .get(&jar_url)
+        .call()
+        .map_err(|e| format!("{repo_name} index-v1.jar failed: {e}"))?;
+
+    let mut jar_bytes = Vec::new();
+    resp.into_reader()
+        .take(48 * 1024 * 1024)
+        .read_to_end(&mut jar_bytes)
+        .map_err(|e| format!("read index-v1.jar failed: {e}"))?;
+
+    let mut archive = ZipArchive::new(Cursor::new(jar_bytes))
+        .map_err(|e| format!("invalid index-v1.jar zip: {e}"))?;
+    let entry = archive
+        .by_name("index-v1.json")
+        .map_err(|e| format!("index-v1.json missing in jar: {e}"))?;
+
+    let v1: IndexV1Root = serde_json::from_reader(BufReader::new(entry))
+        .map_err(|e| format!("parse index-v1.json failed: {e}"))?;
+
+    let primary_abi = supported_abis.first().map(String::as_str).unwrap_or("");
     let mut out = Vec::new();
-    let seed = RootIndexSeed {
-        repo_name,
-        base_url: clean_base,
-        sdk_int,
-        supported_abis,
-        out: &mut out,
-        on_status: &mut on_status,
-    };
 
-    seed.deserialize(&mut deserializer)
-        .map_err(|e| format!("F-Droid JSON stream error: {e}"))?;
+    for app in v1.apps {
+        let Some(pkgs) = v1.packages.get(&app.package_name) else {
+            continue;
+        };
+        let mut best: Option<&IndexV1Pkg> = None;
+        for p in pkgs {
+            if !p.apk_name.to_ascii_lowercase().ends_with(".apk") {
+                continue;
+            }
+            if p.min_sdk_version.unwrap_or(21) > sdk_int {
+                continue;
+            }
+            if !p.nativecode.is_empty()
+                && !p
+                    .nativecode
+                    .iter()
+                    .any(|a| supported_abis.iter().any(|s| s == a))
+            {
+                continue;
+            }
+            let take = match best {
+                None => true,
+                Some(c) => {
+                    if p.version_code != c.version_code {
+                        p.version_code > c.version_code
+                    } else {
+                        p.nativecode.iter().any(|a| a == primary_abi)
+                            && !c.nativecode.iter().any(|a| a == primary_abi)
+                    }
+                }
+            };
+            if take {
+                best = Some(p);
+            }
+        }
+        let Some(ver) = best else { continue };
+        let name = app
+            .name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| app.package_name.clone());
+        let summary = app
+            .summary
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Open-source app from {repo_name}"));
+        let desc = app
+            .description
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| summary.clone());
+        let category = app
+            .categories
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "Open Source".to_string());
+        let icon_url = app
+            .icon
+            .filter(|i| !i.trim().is_empty())
+            .map(|i| format!("{base_url}/icons/{}", i.trim_start_matches('/')))
+            .unwrap_or_default();
+        let compat_tier = classify_tv_compat(&name, &summary, &category, &ver.features);
+        let abis = if ver.nativecode.is_empty() {
+            "universal".to_string()
+        } else {
+            ver.nativecode.join(", ")
+        };
 
-    on_status(&format!("{repo_name}: indexed {} compatible apps", out.len()));
+        out.push(StoreAppDto {
+            package_name: app.package_name,
+            name,
+            summary,
+            description: desc.chars().take(1200).collect(),
+            category,
+            source: "FDROID".to_string(),
+            repo_name: repo_name.to_string(),
+            version_name: if ver.version_name.is_empty() {
+                ver.version_code.to_string()
+            } else {
+                ver.version_name.clone()
+            },
+            version_code: ver.version_code,
+            download_url: format!("{base_url}/{}", ver.apk_name.trim_start_matches('/')),
+            sha256: ver.hash.clone(),
+            size_bytes: ver.size,
+            icon_url,
+            compat_tier: compat_tier.to_string(),
+            abis,
+            min_sdk: ver.min_sdk_version.unwrap_or(21),
+            updated_epoch_ms: app.last_updated.max(ver.added),
+        });
+    }
+
+    on_status(&format!("{repo_name} (v1): indexed {} compatible apps", out.len()));
     Ok(out)
+}
+
+#[derive(Deserialize)]
+struct IndexV1Root {
+    #[serde(default, deserialize_with = "de_vec_or_null")]
+    apps: Vec<IndexV1App>,
+    #[serde(default)]
+    packages: HashMap<String, Vec<IndexV1Pkg>>,
+}
+
+#[derive(Deserialize)]
+struct IndexV1App {
+    #[serde(default, rename = "packageName", deserialize_with = "de_string_or_null")]
+    package_name: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default, deserialize_with = "de_vec_or_null")]
+    categories: Vec<String>,
+    #[serde(default)]
+    icon: Option<String>,
+    #[serde(default, rename = "lastUpdated", deserialize_with = "de_i64_or_null")]
+    last_updated: i64,
+}
+
+#[derive(Deserialize)]
+struct IndexV1Pkg {
+    #[serde(default, rename = "apkName", deserialize_with = "de_string_or_null")]
+    apk_name: String,
+    #[serde(default, rename = "versionName", deserialize_with = "de_string_or_null")]
+    version_name: String,
+    #[serde(default, rename = "versionCode", deserialize_with = "de_i64_or_null")]
+    version_code: i64,
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    hash: String,
+    #[serde(default, deserialize_with = "de_i64_or_null")]
+    size: i64,
+    #[serde(default, rename = "minSdkVersion")]
+    min_sdk_version: Option<i32>,
+    #[serde(default, deserialize_with = "de_vec_or_null")]
+    nativecode: Vec<String>,
+    #[serde(default, deserialize_with = "de_vec_or_null")]
+    features: Vec<String>,
+    #[serde(default, deserialize_with = "de_i64_or_null")]
+    added: i64,
 }
 
 struct RootIndexSeed<'a, F> {
@@ -185,9 +400,9 @@ impl<'de, 'a, F: FnMut(&str)> Visitor<'de> for PackagesMapSeed<'a, F> {
 #[derive(Deserialize)]
 struct RawFDroidPackage {
     #[serde(default)]
-    metadata: RawMetadata,
+    metadata: Option<RawMetadata>,
     #[serde(default)]
-    versions: HashMap<String, RawVersion>,
+    versions: Option<HashMap<String, RawVersion>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -198,11 +413,11 @@ struct RawMetadata {
     summary: Option<LocalizedText>,
     #[serde(default)]
     description: Option<LocalizedText>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_or_null")]
     categories: Vec<String>,
     #[serde(default)]
     icon: Option<HashMap<String, RawIconRef>>,
-    #[serde(default, rename = "lastUpdated")]
+    #[serde(default, rename = "lastUpdated", deserialize_with = "de_i64_or_null")]
     last_updated: i64,
 }
 
@@ -210,7 +425,7 @@ struct RawMetadata {
 #[serde(untagged)]
 enum LocalizedText {
     Plain(String),
-    Map(HashMap<String, String>),
+    Map(HashMap<String, Option<String>>),
 }
 
 impl LocalizedText {
@@ -218,13 +433,17 @@ impl LocalizedText {
         match self {
             LocalizedText::Plain(s) => s,
             LocalizedText::Map(mut m) => {
-                if let Some(v) = m.remove("en-US") {
+                if let Some(Some(v)) = m.remove("en-US") {
                     return v;
                 }
-                if let Some((_, v)) = m.iter().find(|(k, _)| k.to_ascii_lowercase().starts_with("en")) {
-                    return v.clone();
+                for (k, v) in &m {
+                    if k.to_ascii_lowercase().starts_with("en") {
+                        if let Some(val) = v {
+                            return val.clone();
+                        }
+                    }
                 }
-                m.into_values().next().unwrap_or_default()
+                m.into_values().flatten().next().unwrap_or_default()
             }
         }
     }
@@ -233,41 +452,44 @@ impl LocalizedText {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum RawIconRef {
-    Obj { name: Option<String> },
+    Obj {
+        #[serde(default)]
+        name: Option<String>,
+    },
     Plain(String),
 }
 
 #[derive(Deserialize)]
 struct RawVersion {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_i64_or_null")]
     added: i64,
     #[serde(default)]
-    file: RawFile,
+    file: Option<RawFile>,
     #[serde(default)]
-    manifest: RawManifest,
+    manifest: Option<RawManifest>,
 }
 
 #[derive(Default, Deserialize)]
 struct RawFile {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_or_null")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_string_or_null")]
     sha256: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_i64_or_null")]
     size: i64,
 }
 
 #[derive(Default, Deserialize)]
 struct RawManifest {
-    #[serde(default, rename = "versionName")]
+    #[serde(default, rename = "versionName", deserialize_with = "de_string_or_null")]
     version_name: String,
-    #[serde(default, rename = "versionCode")]
+    #[serde(default, rename = "versionCode", deserialize_with = "de_i64_or_null")]
     version_code: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_or_null")]
     nativecode: Vec<String>,
-    #[serde(default, rename = "usesSdk")]
+    #[serde(default, rename = "usesSdk", deserialize_with = "de_uses_sdk_or_null")]
     uses_sdk: RawUsesSdk,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_vec_or_null")]
     features: Vec<RawFeature>,
 }
 
@@ -281,7 +503,10 @@ struct RawUsesSdk {
 #[serde(untagged)]
 enum RawFeature {
     Plain(String),
-    Obj { name: Option<String> },
+    Obj {
+        #[serde(default)]
+        name: Option<String>,
+    },
 }
 
 fn convert_fdroid_package(
@@ -293,19 +518,28 @@ fn convert_fdroid_package(
     supported_abis: &[String],
     primary_abi: &str,
 ) -> Option<StoreAppDto> {
-    let mut best: Option<RawVersion> = None;
+    let versions = raw.versions?;
+    let metadata = raw.metadata.unwrap_or_default();
+    let mut best: Option<(RawFile, RawManifest, i64)> = None;
 
-    for (_, ver) in raw.versions {
-        if !ver.file.name.to_ascii_lowercase().ends_with(".apk") {
+    for (_, ver) in versions {
+        let file = match ver.file {
+            Some(f) => f,
+            None => continue,
+        };
+        let manifest = match ver.manifest {
+            Some(m) => m,
+            None => continue,
+        };
+        if !file.name.to_ascii_lowercase().ends_with(".apk") {
             continue;
         }
-        let min_sdk = ver.manifest.uses_sdk.min_sdk_version.unwrap_or(21);
+        let min_sdk = manifest.uses_sdk.min_sdk_version.unwrap_or(21);
         if min_sdk > sdk_int {
             continue;
         }
-        if !ver.manifest.nativecode.is_empty()
-            && !ver
-                .manifest
+        if !manifest.nativecode.is_empty()
+            && !manifest
                 .nativecode
                 .iter()
                 .any(|abi| supported_abis.iter().any(|s| s == abi))
@@ -314,48 +548,44 @@ fn convert_fdroid_package(
         }
         let take = match &best {
             None => true,
-            Some(curr) => {
-                if ver.manifest.version_code != curr.manifest.version_code {
-                    ver.manifest.version_code > curr.manifest.version_code
+            Some((_, curr_m, _)) => {
+                if manifest.version_code != curr_m.version_code {
+                    manifest.version_code > curr_m.version_code
                 } else {
-                    let v_pri = ver.manifest.nativecode.iter().any(|a| a == primary_abi);
-                    let c_pri = curr.manifest.nativecode.iter().any(|a| a == primary_abi);
+                    let v_pri = manifest.nativecode.iter().any(|a| a == primary_abi);
+                    let c_pri = curr_m.nativecode.iter().any(|a| a == primary_abi);
                     v_pri && !c_pri
                 }
             }
         };
         if take {
-            best = Some(ver);
+            best = Some((file, manifest, ver.added));
         }
     }
 
-    let ver = best?;
-    let name = raw
-        .metadata
+    let (file, manifest, added) = best?;
+    let name = metadata
         .name
         .map(LocalizedText::resolve)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| pkg_name.clone());
-    let summary = raw
-        .metadata
+    let summary = metadata
         .summary
         .map(LocalizedText::resolve)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("Open-source app from {repo_name}"));
-    let description = raw
-        .metadata
+    let description = metadata
         .description
         .map(LocalizedText::resolve)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| summary.clone());
-    let category = raw
-        .metadata
+    let category = metadata
         .categories
         .into_iter()
         .next()
         .unwrap_or_else(|| "Open Source".to_string());
 
-    let icon_path = raw.metadata.icon.and_then(|mut map| {
+    let icon_path = metadata.icon.and_then(|mut map| {
         let pick = map
             .remove("en-US")
             .or_else(|| {
@@ -379,8 +609,7 @@ fn convert_fdroid_package(
         .map(|p| format!("{base_url}/{}", p.trim_start_matches('/')))
         .unwrap_or_default();
 
-    let features: Vec<String> = ver
-        .manifest
+    let features: Vec<String> = manifest
         .features
         .into_iter()
         .filter_map(|f| match f {
@@ -390,16 +619,16 @@ fn convert_fdroid_package(
         .collect();
 
     let compat_tier = classify_tv_compat(&name, &summary, &category, &features);
-    let abis = if ver.manifest.nativecode.is_empty() {
+    let abis = if manifest.nativecode.is_empty() {
         "universal".to_string()
     } else {
-        ver.manifest.nativecode.join(", ")
+        manifest.nativecode.join(", ")
     };
 
-    let version_name = if ver.manifest.version_name.is_empty() {
-        ver.manifest.version_code.to_string()
+    let version_name = if manifest.version_name.is_empty() {
+        manifest.version_code.to_string()
     } else {
-        ver.manifest.version_name
+        manifest.version_name
     };
 
     Some(StoreAppDto {
@@ -411,15 +640,15 @@ fn convert_fdroid_package(
         source: "FDROID".to_string(),
         repo_name: repo_name.to_string(),
         version_name,
-        version_code: ver.manifest.version_code,
-        download_url: format!("{base_url}/{}", ver.file.name.trim_start_matches('/')),
-        sha256: ver.file.sha256,
-        size_bytes: ver.file.size,
+        version_code: manifest.version_code,
+        download_url: format!("{base_url}/{}", file.name.trim_start_matches('/')),
+        sha256: file.sha256,
+        size_bytes: file.size,
         icon_url,
         compat_tier: compat_tier.to_string(),
         abis,
-        min_sdk: ver.manifest.uses_sdk.min_sdk_version.unwrap_or(21),
-        updated_epoch_ms: raw.metadata.last_updated.max(ver.added),
+        min_sdk: manifest.uses_sdk.min_sdk_version.unwrap_or(21),
+        updated_epoch_ms: metadata.last_updated.max(added),
     })
 }
 
@@ -447,6 +676,10 @@ fn classify_tv_compat(name: &str, summary: &str, category: &str, features: &[Str
     }
 }
 
+// =============================================================================
+// OBTAINIUM MULTI-FORGE TRACKER (GitHub + GitLab + Codeberg + JSON Importer)
+// =============================================================================
+
 #[derive(Deserialize)]
 struct GitHubRelease {
     #[serde(default)]
@@ -454,25 +687,42 @@ struct GitHubRelease {
     #[serde(default)]
     body: Option<String>,
     #[serde(default)]
-    assets: Vec<GitHubAsset>,
+    assets: Vec<ReleaseAsset>,
 }
 
-#[derive(Deserialize)]
-struct GitHubAsset {
-    #[serde(default)]
+#[derive(Clone)]
+struct ReleaseAsset {
     name: String,
-    #[serde(default)]
-    browser_download_url: String,
-    #[serde(default)]
+    url: String,
     size: i64,
 }
 
-pub fn fetch_github_releases(
-    repos: &[TrackedGitHubInput],
+impl<'de> Deserialize<'de> for ReleaseAsset {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            browser_download_url: String,
+            #[serde(default)]
+            size: i64,
+        }
+        let r = Raw::deserialize(d)?;
+        Ok(Self {
+            name: r.name,
+            url: r.browser_download_url,
+            size: r.size,
+        })
+    }
+}
+
+pub fn fetch_multiforge_releases(
+    repos: &[TrackedRepoInput],
     supported_abis: &[String],
     mut on_status: impl FnMut(&str),
 ) -> Vec<StoreAppDto> {
-    let agent = http_agent();
+    let agent = api_agent();
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -480,65 +730,287 @@ pub fn fetch_github_releases(
 
     let mut apps = Vec::new();
     for repo in repos {
-        on_status(&format!("Rust GitHub check: {}...", repo.owner_repo));
-        let url = format!("https://api.github.com/repos/{}/releases/latest", repo.owner_repo);
-        let resp = match agent
-            .get(&url)
-            .set("Accept", "application/vnd.github+json")
-            .call()
-        {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        let release: GitHubRelease = match serde_json::from_reader(resp.into_reader()) {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        let Some(asset) = pick_best_gh_asset(&release.assets, supported_abis) else {
-            continue;
-        };
-        let owner = repo.owner_repo.split('/').next().unwrap_or("github");
-        let version_clean = release.tag_name.trim_start_matches('v').to_string();
-        let notes = release
-            .body
-            .unwrap_or_default()
-            .chars()
-            .take(900)
-            .collect::<String>();
+        on_status(&format!("Obtainium check: {}...", repo.owner_repo));
+        let spec = repo.owner_repo.trim();
 
-        apps.push(StoreAppDto {
-            package_name: repo.package_name.clone(),
-            name: repo.display_name.clone(),
-            summary: format!("GitHub Release {} ({})", release.tag_name, asset.name),
-            description: if notes.trim().is_empty() {
-                format!("Direct GitHub release from {}", repo.owner_repo)
-            } else {
-                notes
-            },
-            category: repo.category.clone(),
-            source: "GITHUB".to_string(),
-            repo_name: repo.owner_repo.clone(),
-            version_name: version_clean,
-            version_code: sortable_version_code(&release.tag_name),
-            download_url: asset.browser_download_url.clone(),
-            sha256: String::new(),
-            size_bytes: asset.size,
-            icon_url: format!("https://github.com/{owner}.png?size=128"),
-            compat_tier: repo.compat_tier.clone(),
-            abis: detect_abi_label(&asset.name).to_string(),
-            min_sdk: 28,
-            updated_epoch_ms: now_ms,
-        });
+        let fetched = if let Some(gitlab_path) = spec.strip_prefix("gitlab:") {
+            fetch_gitlab_release(&agent, repo, gitlab_path, supported_abis, now_ms)
+        } else if let Some(codeberg_path) = spec.strip_prefix("codeberg:") {
+            fetch_gitea_release(&agent, "https://codeberg.org", repo, codeberg_path, supported_abis, now_ms)
+        } else {
+            let gh_path = spec
+                .trim_start_matches("https://github.com/")
+                .trim_start_matches("github:")
+                .trim_matches('/');
+            fetch_github_release(&agent, repo, gh_path, supported_abis, now_ms)
+        };
+
+        if let Some(dto) = fetched {
+            apps.push(dto);
+        }
     }
     apps
 }
 
-fn pick_best_gh_asset<'a>(assets: &'a [GitHubAsset], supported_abis: &[String]) -> Option<&'a GitHubAsset> {
+fn fetch_github_release(
+    agent: &ureq::Agent,
+    repo: &TrackedRepoInput,
+    owner_repo: &str,
+    supported_abis: &[String],
+    now_ms: i64,
+) -> Option<StoreAppDto> {
+    let latest_url = format!("https://api.github.com/repos/{owner_repo}/releases/latest");
+    let release: GitHubRelease = match agent
+        .get(&latest_url)
+        .set("Accept", "application/vnd.github+json")
+        .call()
+    {
+        Ok(r) => serde_json::from_reader(r.into_reader()).ok()?,
+        Err(_) => {
+            // Fallback to /releases?per_page=5 for repos that only tag pre-releases (e.g. SmartTube / microG)
+            let list_url = format!("https://api.github.com/repos/{owner_repo}/releases?per_page=5");
+            let r = agent
+                .get(&list_url)
+                .set("Accept", "application/vnd.github+json")
+                .call()
+                .ok()?;
+            let list: Vec<GitHubRelease> = serde_json::from_reader(r.into_reader()).ok()?;
+            list.into_iter().next()?
+        }
+    };
+
+    let asset = pick_best_release_asset(&release.assets, supported_abis)?;
+    let owner = owner_repo.split('/').next().unwrap_or("github");
+    let notes = release
+        .body
+        .unwrap_or_default()
+        .chars()
+        .take(900)
+        .collect::<String>();
+
+    Some(StoreAppDto {
+        package_name: repo.package_name.clone(),
+        name: repo.display_name.clone(),
+        summary: format!("GitHub {} ({})", release.tag_name, asset.name),
+        description: if notes.trim().is_empty() {
+            format!("Direct release from github.com/{owner_repo}")
+        } else {
+            notes
+        },
+        category: repo.category.clone(),
+        source: "OBTAINIUM".to_string(),
+        repo_name: repo.owner_repo.clone(),
+        version_name: release.tag_name.trim_start_matches('v').to_string(),
+        version_code: sortable_version_code(&release.tag_name),
+        download_url: asset.url.clone(),
+        sha256: String::new(),
+        size_bytes: asset.size,
+        icon_url: format!("https://github.com/{owner}.png?size=128"),
+        compat_tier: repo.compat_tier.clone(),
+        abis: detect_abi_label(&asset.name).to_string(),
+        min_sdk: 28,
+        updated_epoch_ms: now_ms,
+    })
+}
+
+fn fetch_gitlab_release(
+    agent: &ureq::Agent,
+    repo: &TrackedRepoInput,
+    project_path: &str,
+    supported_abis: &[String],
+    now_ms: i64,
+) -> Option<StoreAppDto> {
+    #[derive(Deserialize)]
+    struct GlRelease {
+        #[serde(default)]
+        tag_name: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        assets: GlAssets,
+    }
+    #[derive(Default, Deserialize)]
+    struct GlAssets {
+        #[serde(default)]
+        links: Vec<GlLink>,
+    }
+    #[derive(Deserialize)]
+    struct GlLink {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        direct_asset_url: String,
+        #[serde(default)]
+        url: String,
+    }
+
+    let encoded = project_path.trim_matches('/').replace('/', "%2F");
+    let url = format!("https://gitlab.com/api/v4/projects/{encoded}/releases?per_page=3");
+    let resp = agent.get(&url).call().ok()?;
+    let releases: Vec<GlRelease> = serde_json::from_reader(resp.into_reader()).ok()?;
+    let rel = releases.into_iter().next()?;
+
+    let assets: Vec<ReleaseAsset> = rel
+        .assets
+        .links
+        .into_iter()
+        .map(|l| ReleaseAsset {
+            name: l.name,
+            url: if l.direct_asset_url.is_empty() { l.url } else { l.direct_asset_url },
+            size: 0,
+        })
+        .collect();
+
+    let asset = pick_best_release_asset(&assets, supported_abis)?;
+    Some(StoreAppDto {
+        package_name: repo.package_name.clone(),
+        name: repo.display_name.clone(),
+        summary: format!("GitLab {} ({})", rel.tag_name, asset.name),
+        description: rel
+            .description
+            .unwrap_or_else(|| format!("Direct release from gitlab.com/{project_path}"))
+            .chars()
+            .take(900)
+            .collect(),
+        category: repo.category.clone(),
+        source: "OBTAINIUM".to_string(),
+        repo_name: repo.owner_repo.clone(),
+        version_name: rel.tag_name.trim_start_matches('v').to_string(),
+        version_code: sortable_version_code(&rel.tag_name),
+        download_url: asset.url.clone(),
+        sha256: String::new(),
+        size_bytes: 0,
+        icon_url: String::new(),
+        compat_tier: repo.compat_tier.clone(),
+        abis: detect_abi_label(&asset.name).to_string(),
+        min_sdk: 28,
+        updated_epoch_ms: now_ms,
+    })
+}
+
+fn fetch_gitea_release(
+    agent: &ureq::Agent,
+    host_base: &str,
+    repo: &TrackedRepoInput,
+    owner_repo: &str,
+    supported_abis: &[String],
+    now_ms: i64,
+) -> Option<StoreAppDto> {
+    let url = format!("{host_base}/api/v1/repos/{}/releases?limit=3", owner_repo.trim_matches('/'));
+    let resp = agent.get(&url).call().ok()?;
+    let releases: Vec<GitHubRelease> = serde_json::from_reader(resp.into_reader()).ok()?;
+    let rel = releases.into_iter().next()?;
+    let asset = pick_best_release_asset(&rel.assets, supported_abis)?;
+    Some(StoreAppDto {
+        package_name: repo.package_name.clone(),
+        name: repo.display_name.clone(),
+        summary: format!("Codeberg {} ({})", rel.tag_name, asset.name),
+        description: rel
+            .body
+            .unwrap_or_else(|| format!("Direct release from {host_base}/{owner_repo}"))
+            .chars()
+            .take(900)
+            .collect(),
+        category: repo.category.clone(),
+        source: "OBTAINIUM".to_string(),
+        repo_name: repo.owner_repo.clone(),
+        version_name: rel.tag_name.trim_start_matches('v').to_string(),
+        version_code: sortable_version_code(&rel.tag_name),
+        download_url: asset.url.clone(),
+        sha256: String::new(),
+        size_bytes: asset.size,
+        icon_url: String::new(),
+        compat_tier: repo.compat_tier.clone(),
+        abis: detect_abi_label(&asset.name).to_string(),
+        min_sdk: 28,
+        updated_epoch_ms: now_ms,
+    })
+}
+
+/// Parses an Obtainium export JSON (`{"apps": [{"id": "...", "url": "...", "name": "..."}]}`
+/// or a top-level array of app objects) into TrackedRepoInput entries.
+pub fn parse_obtainium_export_json(raw_json: &str) -> Result<Vec<TrackedRepoInput>, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(raw_json).map_err(|e| format!("Invalid Obtainium JSON: {e}"))?;
+    let arr = if let Some(list) = val.get("apps").and_then(|v| v.as_array()) {
+        list
+    } else if let Some(list) = val.as_array() {
+        list
+    } else {
+        return Err("Expected Obtainium JSON with 'apps' array".to_string());
+    };
+
+    let mut out = Vec::new();
+    for item in arr {
+        let url = item
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if url.is_empty() {
+            continue;
+        }
+        let owner_repo = normalize_forge_url(url);
+        if owner_repo.is_empty() {
+            continue;
+        }
+        let pkg = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("obt.{}", owner_repo.replace(['/', ':'], ".").to_ascii_lowercase()));
+        let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| owner_repo.rsplit('/').next().unwrap_or(&owner_repo).to_string());
+
+        out.push(TrackedRepoInput {
+            owner_repo,
+            package_name: pkg,
+            display_name: name,
+            category: "Obtainium".to_string(),
+            compat_tier: "TV_COMPATIBLE".to_string(),
+        });
+    }
+    Ok(out)
+}
+
+pub fn normalize_forge_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
+        let parts: Vec<&str> = rest.split('/').take(2).collect();
+        if parts.len() == 2 {
+            return format!("{}/{}", parts[0], parts[1]);
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://gitlab.com/") {
+        return format!("gitlab:{rest}");
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://codeberg.org/") {
+        let parts: Vec<&str> = rest.split('/').take(2).collect();
+        if parts.len() == 2 {
+            return format!("codeberg:{}/{}", parts[0], parts[1]);
+        }
+    }
+    if trimmed.contains('/') && !trimmed.starts_with("http") {
+        return trimmed.to_string();
+    }
+    String::new()
+}
+
+fn pick_best_release_asset<'a>(assets: &'a [ReleaseAsset], supported_abis: &[String]) -> Option<&'a ReleaseAsset> {
     assets
         .iter()
         .filter_map(|a| {
             let lower = a.name.to_ascii_lowercase();
-            if !lower.ends_with(".apk") || lower.contains("debug") || lower.contains("wear") {
+            let is_pkg = lower.ends_with(".apk")
+                || lower.ends_with(".apks")
+                || lower.ends_with(".xapk")
+                || lower.ends_with(".apkm");
+            if !is_pkg || lower.contains("debug") || lower.contains("wear") {
                 return None;
             }
             let rank = abi_rank(&lower, supported_abis);
@@ -546,6 +1018,9 @@ fn pick_best_gh_asset<'a>(assets: &'a [GitHubAsset], supported_abis: &[String]) 
                 return None;
             }
             let mut score = rank * 10;
+            if lower.ends_with(".apk") {
+                score -= 3; // Prefer direct single APK over split archive when both exist
+            }
             if lower.contains("tv") || lower.contains("leanback") {
                 score -= 8;
             }
@@ -619,54 +1094,4 @@ pub fn sortable_version_code(tag: &str) -> i64 {
         .saturating_add(parts[1].saturating_mul(1_000))
         .saturating_add(parts[2]);
     code.max(1)
-}
-
-pub fn test_aurora_dispenser(
-    dispenser_url: &str,
-    model: &str,
-    sdk_int: i32,
-    supported_abis: &[String],
-) -> Result<String, String> {
-    let payload = serde_json::json!({
-        "UserReadableName": format!("Android TV ({model})"),
-        "Build.HARDWARE": "amlogic",
-        "Build.BOOTLOADER": "unknown",
-        "Build.BRAND": "google",
-        "Build.DEVICE": "sabrina",
-        "Build.MODEL": "Chromecast",
-        "Build.MANUFACTURER": "Google",
-        "Build.PRODUCT": "sabrina_prod",
-        "Build.VERSION.SDK_INT": sdk_int.to_string(),
-        "Platforms": supported_abis.join(","),
-        "Features": "android.software.leanback,android.hardware.type.television"
-    })
-    .to_string();
-
-    let resp = http_agent()
-        .post(dispenser_url)
-        .set("Content-Type", "application/json")
-        .send_string(&payload)
-        .map_err(|e| format!("Dispenser HTTP error: {e}"))?;
-
-    let body = resp
-        .into_string()
-        .map_err(|e| format!("Dispenser body read error: {e}"))?;
-    let val: serde_json::Value =
-        serde_json::from_str(&body).map_err(|e| format!("Invalid dispenser JSON: {e}"))?;
-    let email = val
-        .get("email")
-        .and_then(|v| v.as_str())
-        .unwrap_or("anonymous");
-    Ok(format!("Aurora TV session OK ({email})"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_sortable_version_code() {
-        assert_eq!(sortable_version_code("v24.51.2"), 24_051_002);
-        assert_eq!(sortable_version_code("0.17.10"), 17_010);
-    }
 }

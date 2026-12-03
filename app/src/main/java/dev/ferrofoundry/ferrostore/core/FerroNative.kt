@@ -56,16 +56,40 @@ object FerroNative {
         callback: ProgressCallback?
     ): String
 
-    external fun nativeSyncGitHubRepos(
+    external fun nativeSyncMultiForgeRepos(
         reposJson: String,
         abisCsv: String,
         callback: ProgressCallback?
     ): String
 
-    external fun nativeTestAuroraDispenser(
+    external fun nativeParseObtainiumJson(rawJson: String): String
+
+    external fun nativeAcquireAuroraSession(
         dispenserUrl: String,
         model: String,
         sdkInt: Int,
         abisCsv: String
+    ): String
+
+    external fun nativePlaySearch(
+        authToken: String,
+        gsfId: String,
+        query: String,
+        sdkInt: Int,
+        abisCsv: String
+    ): String
+
+    external fun nativePlayInstall(
+        keyDir: String,
+        host: String,
+        port: Int,
+        authToken: String,
+        gsfId: String,
+        packageName: String,
+        versionCode: Long,
+        sdkInt: Int,
+        abisCsv: String,
+        cacheDir: String,
+        callback: ProgressCallback?
     ): String
 }

@@ -11,8 +11,8 @@ android {
         applicationId = "dev.ferrofoundry.ferrostore"
         minSdk = 28
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0-rust"
+        versionCode = 4
+        versionName = "0.4.0-rust"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -69,6 +69,5 @@ android {
 }
 
 dependencies {
-    // Featherweight Android TV View stack: zero Compose, zero Coil, zero Coroutines bloat
     implementation("androidx.recyclerview:recyclerview:1.3.2")
 }

@@ -35,7 +35,6 @@ pub fn download_and_install(
         .unwrap_or(-1);
     let known_len = if header_len > 0 { header_len } else { expected_size };
 
-    // Fast path: zero-copy HTTP -> Loopback ADB stream (zero internal flash writes!)
     if !is_split_archive && expected_sha256.trim().is_empty() && known_len > 0 {
         on_progress("Zero-copy streaming to local adbd...", 0, known_len);
         let mut adb = LoopbackAdbClient::connect(&key_pair, host, port, || {
@@ -52,7 +51,6 @@ pub fn download_and_install(
         return Ok(format!("Installed (zero-copy Rust stream): {out}"));
     }
 
-    // Verified / Split-bundle path: download to cache_dir/staging, check SHA-256, install, clean up
     let staging_dir = cache_dir.join("rust_staging");
     fs::create_dir_all(&staging_dir).map_err(|e| format!("create staging dir failed: {e}"))?;
     let stamp = SystemTime::now()

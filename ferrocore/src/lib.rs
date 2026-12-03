@@ -1,11 +1,14 @@
 mod adb;
 mod catalog;
 mod installer;
+mod playstore;
 
 use crate::adb::{AdbKeyPair, LoopbackAdbClient};
 use crate::catalog::{
-    fetch_fdroid_repo_streaming, fetch_github_releases, test_aurora_dispenser, TrackedGitHubInput,
+    fetch_fdroid_repo_streaming, fetch_multiforge_releases, parse_obtainium_export_json,
+    TrackedRepoInput,
 };
+use crate::playstore::{acquire_aurora_session, play_download_and_install, play_search};
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jint, jlong, jstring};
 use jni::JNIEnv;
@@ -231,7 +234,7 @@ pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeS
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeSyncGitHubRepos<'local>(
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeSyncMultiForgeRepos<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     repos_json: JString<'local>,
@@ -241,9 +244,9 @@ pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeS
     let res = (|| -> Result<String, String> {
         let rj = jstr_to_string(&mut env, &repos_json)?;
         let abis = parse_abis(&jstr_to_string(&mut env, &abis_csv)?);
-        let repos: Vec<TrackedGitHubInput> =
+        let repos: Vec<TrackedRepoInput> =
             serde_json::from_str(&rj).map_err(|e| format!("invalid repos JSON: {e}"))?;
-        let apps = fetch_github_releases(&repos, &abis, |status| {
+        let apps = fetch_multiforge_releases(&repos, &abis, |status| {
             emit_progress(&mut env, &callback, status, 0, 0);
         });
         serde_json::to_string(&apps).map_err(|e| format!("JSON encode failed: {e}"))
@@ -257,7 +260,26 @@ pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeS
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeTestAuroraDispenser<'local>(
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeParseObtainiumJson<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    raw_json: JString<'local>,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let raw = jstr_to_string(&mut env, &raw_json)?;
+        let parsed = parse_obtainium_export_json(&raw)?;
+        serde_json::to_string(&parsed).map_err(|e| format!("JSON encode failed: {e}"))
+    })();
+
+    let out = match res {
+        Ok(json) => json,
+        Err(e) => format!("ERR: {e}"),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeAcquireAuroraSession<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     dispenser_url: JString<'local>,
@@ -269,11 +291,86 @@ pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeT
         let url = jstr_to_string(&mut env, &dispenser_url)?;
         let m = jstr_to_string(&mut env, &model)?;
         let abis = parse_abis(&jstr_to_string(&mut env, &abis_csv)?);
-        test_aurora_dispenser(&url, &m, sdk_int, &abis)
+        let session = acquire_aurora_session(&url, &m, sdk_int, &abis)?;
+        serde_json::to_string(&session).map_err(|e| format!("JSON encode failed: {e}"))
     })();
 
     let out = match res {
-        Ok(s) => format!("OK: {s}"),
+        Ok(json) => json,
+        Err(e) => format!("ERR: {e}"),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativePlaySearch<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    auth_token: JString<'local>,
+    gsf_id: JString<'local>,
+    query: JString<'local>,
+    sdk_int: jint,
+    abis_csv: JString<'local>,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let token = jstr_to_string(&mut env, &auth_token)?;
+        let gsf = jstr_to_string(&mut env, &gsf_id)?;
+        let q = jstr_to_string(&mut env, &query)?;
+        let abis = parse_abis(&jstr_to_string(&mut env, &abis_csv)?);
+        let apps = play_search(&token, &gsf, &q, sdk_int, &abis)?;
+        serde_json::to_string(&apps).map_err(|e| format!("JSON encode failed: {e}"))
+    })();
+
+    let out = match res {
+        Ok(json) => json,
+        Err(e) => format!("ERR: {e}"),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativePlayInstall<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    key_dir: JString<'local>,
+    host: JString<'local>,
+    port: jint,
+    auth_token: JString<'local>,
+    gsf_id: JString<'local>,
+    package_name: JString<'local>,
+    version_code: jlong,
+    sdk_int: jint,
+    abis_csv: JString<'local>,
+    cache_dir: JString<'local>,
+    callback: JObject<'local>,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let kd = jstr_to_string(&mut env, &key_dir)?;
+        let h = jstr_to_string(&mut env, &host)?;
+        let token = jstr_to_string(&mut env, &auth_token)?;
+        let gsf = jstr_to_string(&mut env, &gsf_id)?;
+        let pkg = jstr_to_string(&mut env, &package_name)?;
+        let abis = parse_abis(&jstr_to_string(&mut env, &abis_csv)?);
+        let cd = jstr_to_string(&mut env, &cache_dir)?;
+
+        let out = play_download_and_install(
+            Path::new(&kd),
+            &h,
+            port as u16,
+            &token,
+            &gsf,
+            &pkg,
+            version_code,
+            sdk_int,
+            &abis,
+            Path::new(&cd),
+            |msg, cur, tot| emit_progress(&mut env, &callback, msg, cur, tot),
+        )?;
+        Ok(format!("OK: {out}"))
+    })();
+
+    let out = match res {
+        Ok(s) => s,
         Err(e) => format!("ERR: {e}"),
     };
     to_jstring(&mut env, &out)

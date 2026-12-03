@@ -60,7 +60,6 @@ impl AdbKeyPair {
             .map_err(|e| format!("ADB RSA sign failed: {e}"))
     }
 
-    /// Encodes Android's 524-byte RSAPublicKey Montgomery struct, Base64 + identifier + NUL.
     pub fn adb_public_key_payload(&self, user_host: &str) -> Vec<u8> {
         let pub_key = RsaPublicKey::from(&self.private_key);
         let n = pub_key.n();
@@ -86,7 +85,7 @@ impl AdbKeyPair {
         let rr_le = rr.to_bytes_le();
 
         let mut raw = Vec::with_capacity(524);
-        raw.extend_from_slice(&64u32.to_le_bytes()); // RSANUMWORDS = 2048 / 32
+        raw.extend_from_slice(&64u32.to_le_bytes());
         raw.extend_from_slice(&n0inv.to_le_bytes());
 
         let mut n_padded = [0u8; 256];
