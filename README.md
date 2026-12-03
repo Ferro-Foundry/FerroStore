@@ -13,15 +13,5 @@ High-efficiency, Rust-powered Android TV app store for Jio Set-Top Boxes (JHSB-s
   - Hardware-accelerated 60 fps D-Pad focus transitions (`ViewPropertyAnimator` + `.withLayer()` on `RenderThread`, 0% GPU redraws when idle).
   - Minimal RAM (~20–30 MB idle) and ultra-small R8-minified APK.
 
-## CI Builds & Release Signing
-Push to `main` to cross-compile `libferrocore.so` (`arm64-v8a` + `armeabi-v7a`) via `cargo-ndk` and assemble the R8-minified APK.
-Optional GitHub Actions Secrets for production signing:
-- `KEYSTORE_BASE64`
-- `KEYSTORE_PASSWORD`
-- `KEY_ALIAS`
-- `KEY_PASSWORD`
-
-Push a `v*` tag to publish a GitHub Release automatically.
-
 ## License
 Licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. See [LICENSE](LICENSE) for details.
