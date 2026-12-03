@@ -785,8 +785,7 @@ class MainActivity : Activity() {
             append("  •  GSF ID: ").append(mg.gsfIdHex.ifBlank { "none" })
             append("  •  Accounts: ").append(mg.googleAccounts.joinToString().ifBlank { "none" })
             if (prefs.playAuthEmail.isNotBlank()) {
-                append("
-Active Session: ${prefs.playAuthEmail} [${prefs.playAuthMode}]")
+                append("\nActive Session: ${prefs.playAuthEmail} [${prefs.playAuthMode}]")
             }
         }
         playBox.addView(TextView(this).apply {
