@@ -45,7 +45,12 @@ pub fn acquire_aurora_session(
         return Err("Invalid dispenser URL".to_string());
     }
 
-    let agent = api_agent();
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(12))
+        .timeout_read(Duration::from_secs(25))
+        .user_agent("com.aurora.store-4.6.4-72")
+        .build();
+
     let resp = match agent
         .post(url)
         .set("Content-Type", "application/json")
@@ -53,16 +58,14 @@ pub fn acquire_aurora_session(
         .send_string(&payload)
     {
         Ok(r) => r,
-        Err(ureq::Error::Status(code, r)) => {
-            let err_body = r.into_string().unwrap_or_default();
-            let snippet: String = err_body.trim().chars().take(120).collect();
+        Err(ureq::Error::Status(code, _)) => {
             return Err(format!(
-                "Dispenser HTTP {code} ({snippet}) — install microG GmsCore & use 'Use microG Google Account' for direct Play auth"
+                "Aurora dispenser returned HTTP {code} — use '2. Sign in Google (microG)' right below for direct Play access"
             ));
         }
         Err(e) => {
             return Err(format!(
-                "Dispenser unreachable ({e}) — use 'Use microG Google Account' in Sources for direct Play auth"
+                "Aurora dispenser unreachable ({e}) — use '2. Sign in Google (microG)' right below"
             ));
         }
     };

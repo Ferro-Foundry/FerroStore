@@ -95,7 +95,7 @@ class MainActivity : Activity() {
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.5.0-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.5.1-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncIfEmpty = true)
@@ -619,6 +619,14 @@ class MainActivity : Activity() {
                 false
             }
         }
+        searchBox.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_UP && keyCode == KeyEvent.KEYCODE_ENTER) {
+                runPlaySearch()
+                true
+            } else {
+                false
+            }
+        }
 
         bar.addView(searchBox)
         bar.addView(makeTvButton(this, "Search Play", primary = true) { runPlaySearch() }.apply {
@@ -781,11 +789,12 @@ class MainActivity : Activity() {
             setTextColor(FerroPalette.TEXT)
         })
         val mgSummary = buildString {
-            append("microG GmsCore: ").append(if (mg.microGInstalled) "Installed" else "Not Installed")
-            append("  •  GSF ID: ").append(mg.gsfIdHex.ifBlank { "none" })
-            append("  •  Accounts: ").append(mg.googleAccounts.joinToString().ifBlank { "none" })
+            append("microG Services: ").append(if (mg.microGInstalled) "Installed" else "Missing")
+            append("  •  Companion: ").append(if (mg.companionInstalled) "Installed" else "Missing")
+            append("  •  GSF ID: ").append(mg.gsfIdHex.ifBlank { "none (enable in microG Settings)" })
+            append("  •  Account: ").append(mg.googleAccounts.joinToString().ifBlank { "none" })
             if (prefs.playAuthEmail.isNotBlank()) {
-                append("\nActive Session: ${prefs.playAuthEmail} [${prefs.playAuthMode}]")
+                append("\nActive Play Session: ${prefs.playAuthEmail} [${prefs.playAuthMode}]")
             }
         }
         playBox.addView(TextView(this).apply {
@@ -806,27 +815,41 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
         }
-        playBtnRow.addView(makeTvButton(this, "Use microG Google Account", primary = mg.microGInstalled) {
-            showBanner("Authenticating via microG AccountManager...", 0xFF1F3A5F.toInt())
-            syncWorker.execute {
-                val res = microGBridge.fetchMicroGPlayToken(this@MainActivity)
-                res.onSuccess { (email, token) ->
-                    prefs.playAuthEmail = email
-                    prefs.playAuthToken = token
-                    prefs.playGsfId = microGBridge.readGsfIdHex()
-                    prefs.playAuthMode = "MICROG_ACCOUNT"
-                    appendLog("microG Play session active: $email")
-                    showBanner("microG Play session active: $email", 0xFF163A24.toInt())
-                    mainHandler.post { renderActiveView() }
-                }.onFailure { err ->
-                    appendLog("microG auth error: ${err.message}")
-                    showBanner("microG auth error: ${err.message}", 0xFF4D1A1A.toInt())
+        if (mg.microGInstalled) {
+            playBtnRow.addView(makeTvButton(this, "1. Open microG Settings") {
+                if (!microGBridge.openMicroGSettings(this@MainActivity)) {
+                    showBanner("Could not launch microG Settings", 0xFF4D1A1A.toInt())
                 }
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
-        })
-        if (!mg.microGInstalled) {
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
+            })
+            playBtnRow.addView(makeTvButton(this, "2. Sign in Google (microG)") {
+                microGBridge.launchAddGoogleAccount(this@MainActivity) { msg ->
+                    showBanner(msg, 0xFF1F3A5F.toInt())
+                    mainHandler.post { renderActiveView() }
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
+            })
+            playBtnRow.addView(makeTvButton(this, "3. Activate Play Session", primary = true) {
+                showBanner("Authenticating via microG AccountManager...", 0xFF1F3A5F.toInt())
+                syncWorker.execute {
+                    val res = microGBridge.fetchMicroGPlayToken(this@MainActivity)
+                    res.onSuccess { (email, token) ->
+                        prefs.playAuthEmail = email
+                        prefs.playAuthToken = token
+                        prefs.playGsfId = microGBridge.readGsfIdHex()
+                        prefs.playAuthMode = "MICROG_ACCOUNT"
+                        appendLog("microG Play session active: $email")
+                        showBanner("microG Play session active: $email", 0xFF163A24.toInt())
+                        mainHandler.post { renderActiveView() }
+                    }.onFailure { err ->
+                        appendLog("microG auth error: ${err.message}")
+                        showBanner("microG auth error: ${err.message}", 0xFF4D1A1A.toInt())
+                    }
+                }
+            })
+        } else {
             playBtnRow.addView(makeTvButton(this, "Sync microG GmsCore (~35 MB)", primary = true) {
                 syncObtainiumOnly()
                 showBanner("Syncing microG Services Core + Companion—install both from Home!", 0xFF1F3A5F.toInt())
