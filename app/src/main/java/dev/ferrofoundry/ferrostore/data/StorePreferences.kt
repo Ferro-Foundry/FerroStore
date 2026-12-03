@@ -38,4 +38,8 @@ class StorePreferences(context: Context) {
     var playAuthMode: String
         get() = prefs.getString("play_auth_mode", "AURORA_ANON") ?: "AURORA_ANON"
         set(value) = prefs.edit().putString("play_auth_mode", value).apply()
+
+    var lastFullSyncMs: Long
+        get() = prefs.getLong("last_full_sync_ms", 0L)
+        set(value) = prefs.edit().putLong("last_full_sync_ms", value).apply()
 }

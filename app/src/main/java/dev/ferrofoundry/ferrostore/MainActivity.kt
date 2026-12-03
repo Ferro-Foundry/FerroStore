@@ -100,10 +100,10 @@ class MainActivity : Activity() {
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.5.3-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.6.0-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
-        reloadLocalState(autoSyncIfEmpty = true)
+        reloadLocalState(autoSyncOnStartup = true)
     }
 
     override fun onDestroy() {
@@ -560,17 +560,63 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun reloadLocalState(autoSyncIfEmpty: Boolean = false) {
+    private fun reloadLocalState(autoSyncOnStartup: Boolean = false) {
         syncWorker.execute {
             val apps = db.queryApps(strictTvOnly = prefs.strictTvFilter, limit = 500)
             val inst = tracker.scanInstalledApps()
+            val hasObtainium = apps.any { it.source == CatalogSource.OBTAINIUM }
+            val hasFdroid = apps.any { it.source == CatalogSource.FDROID }
+            val isStale = (System.currentTimeMillis() - prefs.lastFullSyncMs) > 6L * 60L * 60L * 1000L
             mainHandler.post {
                 catalogApps = apps
                 installedMap = inst
                 updateNavHighlight()
                 renderActiveView()
-                if (autoSyncIfEmpty && apps.isEmpty()) {
-                    syncObtainiumOnly()
+                if (autoSyncOnStartup) {
+                    prewarmPlaySessionSilently()
+                    if (!hasObtainium || !hasFdroid || isStale) {
+                        syncAllSources(silentBackground = apps.isNotEmpty())
+                    }
+                }
+            }
+        }
+    }
+
+    private fun prewarmPlaySessionSilently() {
+        if (prefs.playAuthToken.isNotBlank()) return
+        syncWorker.execute {
+            if (prefs.playAuthToken.isNotBlank()) return@execute
+            when (val outcome = microGBridge.fetchMicroGPlayToken(this@MainActivity)) {
+                is MicroGTokenOutcome.Success -> {
+                    val gsf = microGBridge.readGsfIdHex()
+                    val finalTok = if (outcome.token.startsWith("aas_et/")) {
+                        val ex = FerroNative.nativeExchangeGoogleToken(outcome.email, outcome.token, gsf, profile.sdkInt)
+                        if (!ex.startsWith("ERR:")) JSONObject(ex).optString("authToken", outcome.token) else outcome.token
+                    } else {
+                        outcome.token
+                    }
+                    prefs.playAuthEmail = outcome.email
+                    prefs.playAuthToken = finalTok
+                    prefs.playGsfId = gsf
+                    prefs.playAuthMode = "GOOGLE_ACCOUNT"
+                    appendLog("Auto-connected Google Play via microG: ${outcome.email}")
+                }
+                else -> {
+                    val sessRaw = FerroNative.nativeAcquireAuroraSession(
+                        prefs.auroraDispenserUrl,
+                        profile.model,
+                        profile.sdkInt,
+                        profile.abisCsv
+                    )
+                    if (!sessRaw.startsWith("ERR:")) {
+                        val obj = JSONObject(sessRaw)
+                        val email = obj.optString("email", "anonymous@aurora")
+                        prefs.playAuthEmail = email
+                        prefs.playAuthToken = obj.optString("authToken")
+                        prefs.playGsfId = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
+                        prefs.playAuthMode = "ANONYMOUS"
+                        appendLog("Auto-connected anonymous Play session: $email")
+                    }
                 }
             }
         }
@@ -771,10 +817,19 @@ class MainActivity : Activity() {
         var sourceFilter: CatalogSource? = null
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        val authLabel = if (prefs.playAuthToken.isNotBlank()) {
-            "Play Session: ${prefs.playAuthEmail} (${prefs.playAuthMode})"
-        } else {
-            "Play Session: not signed in — pressing Search Play will open sign-in options"
+        val searchSubView = TextView(this).apply {
+            text = if (prefs.playAuthToken.isNotBlank()) {
+                "Live Search Active • Play Session: ${prefs.playAuthEmail} (${prefs.playAuthMode})"
+            } else {
+                "Live Search Active • Results appear automatically as you type"
+            }
+            textSize = 12f
+            typeface = FerroType.BODY
+            setTextColor(FerroPalette.MUTED)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
         }
 
         col.addView(TextView(this).apply {
@@ -783,16 +838,7 @@ class MainActivity : Activity() {
             typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
         })
-        col.addView(TextView(this).apply {
-            text = authLabel
-            textSize = 12f
-            typeface = FerroType.BODY
-            setTextColor(FerroPalette.MUTED)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-        })
+        col.addView(searchSubView)
 
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -812,87 +858,6 @@ class MainActivity : Activity() {
             renderActiveView()
         }
 
-        fun runLocalQuery() {
-            val q = searchBox.text.toString()
-            val sf = sourceFilter
-            syncWorker.execute {
-                val res = db.queryApps(q, sf, prefs.strictTvFilter, 120)
-                mainHandler.post { gridAdapter.submit(res, installedMap) }
-            }
-        }
-
-        fun runPlaySearch() {
-            hideKeyboard(searchBox)
-            val q = searchBox.text.toString().trim()
-            if (q.isEmpty()) {
-                showBanner("Enter an app name first to search Play Store", 0xFF4A2C16.toInt())
-                return
-            }
-            if (prefs.playAuthToken.isBlank()) {
-                showPlayAuthModal("Sign in with an Anonymous session or your Google Account to search Play Store for '$q'.") {
-                    runPlaySearch()
-                }
-                return
-            }
-            showBanner("Searching Play Store (FDFE) for '$q'...", 0xFF1F3A5F.toInt())
-            syncWorker.execute {
-                val token = prefs.playAuthToken
-                val gsf = prefs.playGsfId
-                val raw = FerroNative.nativePlaySearch(token, gsf, q, profile.sdkInt, profile.abisCsv)
-                if (raw.startsWith("ERR:")) {
-                    prefs.playAuthToken = ""
-                    appendLog("Play search error: $raw")
-                    mainHandler.post {
-                        showPlayAuthModal("Play session expired or rejected ($raw). Choose a session to retry '$q':") {
-                            runPlaySearch()
-                        }
-                    }
-                } else {
-                    val playApps = StoreApp.parseJsonArray(raw)
-                    db.upsertApps(playApps)
-                    val merged = db.queryApps(q, CatalogSource.PLAY, false, 80)
-                    mainHandler.post {
-                        sourceFilter = CatalogSource.PLAY
-                        gridAdapter.submit(merged, installedMap)
-                    }
-                    showBanner("Play Store: found ${playApps.size} apps for '$q'", 0xFF163A24.toInt())
-                }
-            }
-        }
-
-        searchBox.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
-                runPlaySearch()
-                true
-            } else {
-                false
-            }
-        }
-        searchBox.setOnKeyListener { _, keyCode, event ->
-            if (event.action == KeyEvent.ACTION_UP && keyCode == KeyEvent.KEYCODE_ENTER) {
-                runPlaySearch()
-                true
-            } else {
-                false
-            }
-        }
-
-        bar.addView(searchBox)
-        bar.addView(makeTvButton(this, "Search Play", primary = true) { runPlaySearch() }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
-        })
-        bar.addView(makeTvButton(this, "All") { hideKeyboard(searchBox); sourceFilter = null; runLocalQuery() }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
-        })
-        bar.addView(makeTvButton(this, "Play") { hideKeyboard(searchBox); sourceFilter = CatalogSource.PLAY; runLocalQuery() }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
-        })
-        bar.addView(makeTvButton(this, "Obtainium") { hideKeyboard(searchBox); sourceFilter = CatalogSource.OBTAINIUM; runLocalQuery() }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
-        })
-        bar.addView(makeTvButton(this, "F-Droid") { hideKeyboard(searchBox); sourceFilter = CatalogSource.FDROID; runLocalQuery() })
-        col.addView(bar)
-
         val grid = RecyclerView(this).apply {
             layoutManager = GridLayoutManager(this@MainActivity, 3)
             clipChildren = false
@@ -900,14 +865,188 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             adapter = gridAdapter
         }
+
+        var lastLivePlayQuery = ""
+        var pendingPlayRunnable: Runnable? = null
+
+        fun executePlayQuery(q: String, explicitTrigger: Boolean) {
+            if (q.isEmpty()) return
+            if (explicitTrigger) {
+                showBanner("Searching Play Store for '$q'...", 0xFF1F3A5F.toInt())
+            }
+            syncWorker.execute {
+                var token = prefs.playAuthToken
+                var gsf = prefs.playGsfId
+
+                // Silently acquire anonymous / microG session if not yet active
+                if (token.isBlank()) {
+                    when (val outcome = microGBridge.fetchMicroGPlayToken(this@MainActivity)) {
+                        is MicroGTokenOutcome.Success -> {
+                            gsf = microGBridge.readGsfIdHex()
+                            val finalTok = if (outcome.token.startsWith("aas_et/")) {
+                                val ex = FerroNative.nativeExchangeGoogleToken(outcome.email, outcome.token, gsf, profile.sdkInt)
+                                if (!ex.startsWith("ERR:")) JSONObject(ex).optString("authToken", outcome.token) else outcome.token
+                            } else {
+                                outcome.token
+                            }
+                            token = finalTok
+                            prefs.playAuthEmail = outcome.email
+                            prefs.playAuthToken = token
+                            prefs.playGsfId = gsf
+                            prefs.playAuthMode = "GOOGLE_ACCOUNT"
+                        }
+                        else -> {
+                            val sessRaw = FerroNative.nativeAcquireAuroraSession(
+                                prefs.auroraDispenserUrl,
+                                profile.model,
+                                profile.sdkInt,
+                                profile.abisCsv
+                            )
+                            if (!sessRaw.startsWith("ERR:")) {
+                                val obj = JSONObject(sessRaw)
+                                token = obj.optString("authToken")
+                                gsf = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
+                                prefs.playAuthEmail = obj.optString("email", "anonymous@aurora")
+                                prefs.playAuthToken = token
+                                prefs.playGsfId = gsf
+                                prefs.playAuthMode = "ANONYMOUS"
+                            } else if (explicitTrigger) {
+                                mainHandler.post {
+                                    showPlayAuthModal("Could not auto-connect Play Store ($sessRaw). Choose a sign-in method:") {
+                                        executePlayQuery(q, true)
+                                    }
+                                }
+                                return@execute
+                            } else {
+                                return@execute
+                            }
+                        }
+                    }
+                    mainHandler.post {
+                        searchSubView.text = "Live Search Active • Play Session: ${prefs.playAuthEmail} (${prefs.playAuthMode})"
+                    }
+                }
+
+                val raw = FerroNative.nativePlaySearch(token, gsf, q, profile.sdkInt, profile.abisCsv)
+                if (raw.startsWith("ERR:")) {
+                    prefs.playAuthToken = ""
+                    appendLog("Play search error: $raw")
+                    if (explicitTrigger) {
+                        mainHandler.post {
+                            showPlayAuthModal("Play session expired ($raw). Choose a sign-in method:") {
+                                executePlayQuery(q, true)
+                            }
+                        }
+                    }
+                    return@execute
+                }
+
+                val playApps = StoreApp.parseJsonArray(raw)
+                db.upsertApps(playApps)
+                lastLivePlayQuery = q.lowercase()
+
+                // Merge live Play results with all matching local Obtainium/F-Droid/IzzyOnDroid apps
+                val currentText = searchBox.text.toString().trim()
+                if (currentText.equals(q, ignoreCase = true) || explicitTrigger) {
+                    val sf = sourceFilter
+                    val localMatches = db.queryApps(q, sf, false, 80)
+                    val combined = if (sf == null) {
+                        val localFirst = localMatches.filter { it.source != CatalogSource.PLAY }
+                        (localFirst + playApps + localMatches).distinctBy { "${it.source.name}:${it.packageName}" }
+                    } else if (sf == CatalogSource.PLAY) {
+                        (playApps + localMatches).distinctBy { "${it.source.name}:${it.packageName}" }
+                    } else {
+                        localMatches
+                    }
+                    mainHandler.post {
+                        gridAdapter.submit(combined, installedMap)
+                        if (explicitTrigger) {
+                            grid.post { grid.getChildAt(0)?.requestFocus() }
+                        }
+                    }
+                    if (explicitTrigger) {
+                        showBanner("Found ${combined.size} apps for '$q' — select a card to install", 0xFF163A24.toInt())
+                    }
+                }
+            }
+        }
+
+        fun runLiveQuery(triggerPlayDebounce: Boolean = true) {
+            val q = searchBox.text.toString().trim()
+            val sf = sourceFilter
+
+            // 1. Immediate 0ms local SQLite search across Obtainium + F-Droid + IzzyOnDroid + cached Play
+            syncWorker.execute {
+                var res = db.queryApps(q, sf, false, 120)
+                if (res.isEmpty() && sf == CatalogSource.PLAY && q.isNotBlank()) {
+                    res = db.queryApps("", CatalogSource.PLAY, false, 80)
+                }
+                mainHandler.post { gridAdapter.submit(res, installedMap) }
+            }
+
+            // 2. Debounced 350ms live Play Store search while typing (no Enter key required)
+            pendingPlayRunnable?.let { mainHandler.removeCallbacks(it) }
+            if (triggerPlayDebounce && q.length >= 2 && (sf == null || sf == CatalogSource.PLAY)) {
+                if (!q.equals(lastLivePlayQuery, ignoreCase = true)) {
+                    val task = Runnable { executePlayQuery(q, explicitTrigger = false) }
+                    pendingPlayRunnable = task
+                    mainHandler.postDelayed(task, 350L)
+                }
+            }
+        }
+
+        fun runExplicitPlaySearch() {
+            hideKeyboard(searchBox)
+            pendingPlayRunnable?.let { mainHandler.removeCallbacks(it) }
+            val q = searchBox.text.toString().trim()
+            if (q.isEmpty()) {
+                showBanner("Enter an app name first to search Play Store", 0xFF4A2C16.toInt())
+                return
+            }
+            executePlayQuery(q, explicitTrigger = true)
+        }
+
+        searchBox.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                runExplicitPlaySearch()
+                true
+            } else {
+                false
+            }
+        }
+        searchBox.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_UP && keyCode == KeyEvent.KEYCODE_ENTER) {
+                runExplicitPlaySearch()
+                true
+            } else {
+                false
+            }
+        }
+
+        bar.addView(searchBox)
+        bar.addView(makeTvButton(this, "Search Play", primary = true) { runExplicitPlaySearch() }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
+        })
+        bar.addView(makeTvButton(this, "All") { hideKeyboard(searchBox); sourceFilter = null; runLiveQuery(false) }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
+        })
+        bar.addView(makeTvButton(this, "Play") { hideKeyboard(searchBox); sourceFilter = CatalogSource.PLAY; runLiveQuery(false) }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
+        })
+        bar.addView(makeTvButton(this, "Obtainium") { hideKeyboard(searchBox); sourceFilter = CatalogSource.OBTAINIUM; runLiveQuery(false) }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
+        })
+        bar.addView(makeTvButton(this, "F-Droid") { hideKeyboard(searchBox); sourceFilter = CatalogSource.FDROID; runLiveQuery(false) })
+        col.addView(bar)
+
         col.addView(grid)
 
         searchBox.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { runLocalQuery() }
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { runLiveQuery(true) }
             override fun afterTextChanged(s: Editable?) {}
         })
-        runLocalQuery()
+        runLiveQuery(false)
         return col
     }
 
@@ -1633,10 +1772,12 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun syncAllSources() {
+    private fun syncAllSources(silentBackground: Boolean = false) {
         if (syncBusy) return
         syncBusy = true
-        showBanner("Syncing Obtainium + F-Droid + IzzyOnDroid in Rust...", 0xFF1F3A5F.toInt())
+        if (!silentBackground) {
+            showBanner("Syncing Obtainium + F-Droid + IzzyOnDroid in Rust...", 0xFF1F3A5F.toInt())
+        }
         syncWorker.execute {
             val warnings = ArrayList<String>()
 
@@ -1648,13 +1789,21 @@ class MainActivity : Activity() {
                 object : ProgressCallback {
                     override fun onProgress(message: String, current: Long, total: Long) {
                         syncStatus = message
-                        showBanner(message, 0xFF1F3A5F.toInt())
+                        if (!silentBackground) showBanner(message, 0xFF1F3A5F.toInt())
                     }
                 }
             )
             if (!ghRaw.startsWith("ERR:")) {
                 StoreApp.parseJsonArray(ghRaw).groupBy { it.repoName }.forEach { (rn, list) ->
                     db.replaceAppsForSource(CatalogSource.OBTAINIUM, rn, list)
+                }
+                val refreshed = db.queryApps(strictTvOnly = prefs.strictTvFilter, limit = 500)
+                mainHandler.post {
+                    catalogApps = refreshed
+                    updateNavHighlight()
+                    if (selectedApp == null && (activeTab == Tab.HOME || activeTab == Tab.SEARCH)) {
+                        renderActiveView()
+                    }
                 }
             } else {
                 warnings += ghRaw
@@ -1669,22 +1818,37 @@ class MainActivity : Activity() {
                     object : ProgressCallback {
                         override fun onProgress(message: String, current: Long, total: Long) {
                             syncStatus = message
-                            showBanner(message, 0xFF1F3A5F.toInt())
+                            if (!silentBackground) showBanner(message, 0xFF1F3A5F.toInt())
                         }
                     }
                 )
                 if (!fdRaw.startsWith("ERR:")) {
                     val apps = StoreApp.parseJsonArray(fdRaw)
                     db.replaceAppsForSource(CatalogSource.FDROID, repo.name, apps)
+                    val refreshed = db.queryApps(strictTvOnly = prefs.strictTvFilter, limit = 500)
+                    mainHandler.post {
+                        catalogApps = refreshed
+                        updateNavHighlight()
+                        if (selectedApp == null && activeTab == Tab.HOME) {
+                            renderActiveView()
+                        }
+                    }
                 } else {
                     appendLog("${repo.name} sync error: $fdRaw")
                     warnings += "${repo.name}: $fdRaw"
                 }
             }
 
+            prefs.lastFullSyncMs = System.currentTimeMillis()
             syncBusy = false
             syncStatus = if (warnings.isEmpty()) "All catalogs synced (Rust core)" else warnings.joinToString("; ")
-            showBanner(syncStatus, if (warnings.isEmpty()) 0xFF163A24.toInt() else 0xFF4A2C16.toInt())
+            if (!silentBackground || warnings.isNotEmpty()) {
+                showBanner(syncStatus, if (warnings.isEmpty()) 0xFF163A24.toInt() else 0xFF4A2C16.toInt())
+            } else {
+                mainHandler.post {
+                    railStatusView.text = "ADB ${prefs.adbHost}:${prefs.adbPort}"
+                }
+            }
             reloadLocalState()
         }
     }

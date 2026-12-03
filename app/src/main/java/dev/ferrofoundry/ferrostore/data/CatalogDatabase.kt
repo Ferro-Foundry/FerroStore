@@ -70,11 +70,22 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         seedDefaults(db)
     }
 
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (!db.isReadOnly) {
+            seedDefaults(db)
+        }
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS apps")
-        db.execSQL("DROP TABLE IF EXISTS github_repos")
-        db.execSQL("DROP TABLE IF EXISTS fdroid_repos")
-        onCreate(db)
+        if (oldVersion < 3) {
+            db.execSQL("DROP TABLE IF EXISTS apps")
+            db.execSQL("DROP TABLE IF EXISTS github_repos")
+            db.execSQL("DROP TABLE IF EXISTS fdroid_repos")
+            onCreate(db)
+        } else {
+            seedDefaults(db)
+        }
     }
 
     private fun seedDefaults(db: SQLiteDatabase) {
@@ -97,6 +108,7 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         }
 
         val defaultObtainium = listOf(
+            TrackedGitHubRepo("nuvio-tv", "NuvioMedia/NuvioTV", "com.nuvio.app.tv", "Nuvio TV", "Media & Streaming", TvCompatTier.TV_NATIVE),
             TrackedGitHubRepo("smarttube", "yuliskov/SmartTube", "com.teamsmart.videomanager.tv", "SmartTube", "Media & Streaming", TvCompatTier.TV_NATIVE),
             TrackedGitHubRepo("jellyfin-tv", "jellyfin/jellyfin-androidtv", "org.jellyfin.androidtv", "Jellyfin for Android TV", "Media & Streaming", TvCompatTier.TV_NATIVE),
             TrackedGitHubRepo("nova-player", "nova-video-player/aos-AVP", "org.courville.nova", "Nova Video Player", "Media & Streaming", TvCompatTier.TV_NATIVE),
@@ -379,6 +391,6 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
     companion object {
         private const val DB_NAME = "ferrostore_catalog.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }
