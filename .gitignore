@@ -4,7 +4,11 @@
 local.properties
 build/
 app/build/
+app/src/main/jniLibs/
+ferrocore/target/
 captures/
 .cxx/
 *.apk
 *.aab
+*.jks
+*.keystore

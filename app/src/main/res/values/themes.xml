@@ -1,5 +1,7 @@
 <resources>
     <style name="Theme.FerroStore" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FF0D1117</item>
+        <item name="android:windowBackground">#FF0B0E14</item>
+        <item name="android:colorPrimary">#FFFF6B35</item>
+        <item name="android:colorAccent">#FFFF6B35</item>
     </style>
 </resources>
