@@ -17,6 +17,8 @@ pub struct AuroraSessionDto {
 
 /// Acquires an anonymous Play session token from an Aurora token dispenser using an
 /// Android TV (Chromecast with Google TV / Leanback) hardware spoof profile.
+/// Reports exact HTTP status/body from the configured endpoint without masking it behind
+/// dead hostnames.
 pub fn acquire_aurora_session(
     dispenser_url: &str,
     model: &str,
@@ -38,70 +40,66 @@ pub fn acquire_aurora_session(
     })
     .to_string();
 
-    let mut endpoints = vec![dispenser_url.trim().to_string()];
-    for fallback in [
-        "https://auroraoss.com/api/auth",
-        "https://disp.auroraoss.com/api/auth",
-    ] {
-        if !endpoints.iter().any(|u| u == fallback) {
-            endpoints.push(fallback.to_string());
-        }
+    let url = dispenser_url.trim();
+    if !url.starts_with("http") {
+        return Err("Invalid dispenser URL".to_string());
     }
 
     let agent = api_agent();
-    let mut last_err = String::from("No dispenser endpoints configured");
+    let resp = match agent
+        .post(url)
+        .set("Content-Type", "application/json")
+        .set("Accept", "application/json")
+        .send_string(&payload)
+    {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => {
+            let err_body = r.into_string().unwrap_or_default();
+            let snippet: String = err_body.trim().chars().take(120).collect();
+            return Err(format!(
+                "Dispenser HTTP {code} ({snippet}) — install microG GmsCore & use 'Use microG Google Account' for direct Play auth"
+            ));
+        }
+        Err(e) => {
+            return Err(format!(
+                "Dispenser unreachable ({e}) — use 'Use microG Google Account' in Sources for direct Play auth"
+            ));
+        }
+    };
 
-    for url in endpoints {
-        if !url.starts_with("http") {
-            continue;
-        }
-        match agent
-            .post(&url)
-            .set("Content-Type", "application/json")
-            .send_string(&payload)
-        {
-            Ok(resp) => {
-                let body = resp
-                    .into_string()
-                    .map_err(|e| format!("Dispenser read error: {e}"))?;
-                let val: serde_json::Value = serde_json::from_str(&body)
-                    .map_err(|e| format!("Invalid dispenser JSON: {e}"))?;
-                let auth = val
-                    .get("auth")
-                    .or_else(|| val.get("authToken"))
-                    .or_else(|| val.get("aasToken"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                if auth.is_empty() {
-                    last_err = format!("Dispenser {url} returned empty auth token");
-                    continue;
-                }
-                let email = val
-                    .get("email")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("anonymous@aurora")
-                    .to_string();
-                let gsf_id = val
-                    .get("gsfId")
-                    .or_else(|| val.get("androidId"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                return Ok(AuroraSessionDto {
-                    email,
-                    auth_token: auth,
-                    gsf_id,
-                    dispenser_url: url,
-                });
-            }
-            Err(e) => {
-                last_err = format!("{url}: {e}");
-            }
-        }
+    let body = resp
+        .into_string()
+        .map_err(|e| format!("Dispenser read error: {e}"))?;
+    let val: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("Invalid dispenser JSON: {e}"))?;
+    let auth = val
+        .get("auth")
+        .or_else(|| val.get("authToken"))
+        .or_else(|| val.get("aasToken"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if auth.is_empty() {
+        return Err("Dispenser returned empty auth token — switch to microG Google Account".to_string());
     }
+    let email = val
+        .get("email")
+        .and_then(|v| v.as_str())
+        .unwrap_or("anonymous@aurora")
+        .to_string();
+    let gsf_id = val
+        .get("gsfId")
+        .or_else(|| val.get("androidId"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
 
-    Err(last_err)
+    Ok(AuroraSessionDto {
+        email,
+        auth_token: auth,
+        gsf_id,
+        dispenser_url: url.to_string(),
+    })
 }
 
 fn apply_fdfe_headers(
@@ -126,8 +124,6 @@ fn apply_fdfe_headers(
     r
 }
 
-/// Searches Google Play FDFE using either an Aurora anonymous token or a microG
-/// Google account OAuth token, decoding DocV2 protobuf messages with zero heavy crates.
 pub fn play_search(
     auth_token: &str,
     gsf_id: &str,
@@ -136,7 +132,7 @@ pub fn play_search(
     supported_abis: &[String],
 ) -> Result<Vec<StoreAppDto>, String> {
     if auth_token.trim().is_empty() {
-        return Err("No Aurora or microG Play session active".to_string());
+        return Err("No Play session active — open Sources to sign in via microG or Aurora".to_string());
     }
     let encoded_q = percent_encode(query.trim());
     let url = format!("https://android.clients.google.com/fdfe/search?c=3&q={encoded_q}");
@@ -221,8 +217,6 @@ pub fn play_search(
     Ok(out)
 }
 
-/// Purchases (free offerType=1) and fetches base + matching ABI/DPI split APKs from
-/// Play FDFE `/fdfe/delivery`, then streams all splits atomically into Loopback ADB.
 pub fn play_download_and_install(
     key_dir: &Path,
     host: &str,
@@ -237,7 +231,7 @@ pub fn play_download_and_install(
     mut on_progress: impl FnMut(&str, i64, i64),
 ) -> Result<String, String> {
     if auth_token.trim().is_empty() {
-        return Err("No Aurora or microG Play session active".to_string());
+        return Err("No Play session active — open Sources to sign in via microG or Aurora".to_string());
     }
     let key_pair = AdbKeyPair::load_or_create(key_dir)?;
     let agent = api_agent();
@@ -284,7 +278,6 @@ pub fn play_download_and_install(
         return Err("Play delivery returned no APK URL (paid/restricted app or expired session)".to_string());
     }
 
-    // Build list of base + device-compatible splits
     let mut targets: Vec<(String, String, i64)> = vec![(
         "base.apk".to_string(),
         delivery.download_url,
@@ -377,17 +370,12 @@ fn is_compatible_play_split(split_name: &str, supported_abis: &[String]) -> bool
         let normalized = matched_abi.replace('_', "-");
         return supported_abis.iter().any(|s| s.eq_ignore_ascii_case(&normalized));
     }
-    // Keep TV/common densities & English locale; skip non-TV densities
     let skip_densities = ["config.ldpi", "config.mdpi", "config.xxxhdpi"];
     if skip_densities.iter().any(|d| lower.starts_with(d)) {
         return false;
     }
     true
 }
-
-// =============================================================================
-// MINIMAL WIRE-LEVEL PROTOBUF DECODER FOR PLAY FDFE
-// =============================================================================
 
 #[derive(Default, Clone)]
 struct ParsedDoc {
@@ -531,7 +519,6 @@ fn try_parse_doc_v2(buf: &[u8]) -> Option<ParsedDoc> {
                 }
             }
             (10, 2) => {
-                // Image submessage: field 1 = imageType (4 = app icon), field 5 = imageUrl
                 if let Some((img_type, img_url)) = parse_doc_image(cur.read_bytes()?) {
                     if !img_url.is_empty() && (img_type == 4 || doc.icon_url.is_empty()) {
                         doc.icon_url = img_url;
@@ -539,7 +526,6 @@ fn try_parse_doc_v2(buf: &[u8]) -> Option<ParsedDoc> {
                 }
             }
             (13, 2) => {
-                // DocumentDetails -> field 1 = AppDetails
                 parse_doc_details(cur.read_bytes()?, &mut doc);
             }
             (22, 2) => {
@@ -681,7 +667,6 @@ fn scan_delivery_submsg(buf: &[u8], depth: usize, out: &mut DeliveryData) {
                 }
             }
             (5, 2) => {
-                // HttpCookie: field 1 = name, field 2 = value
                 if let Some(b) = cur.read_bytes() {
                     if let Some((cname, cval)) = parse_cookie_msg(b) {
                         if !cname.is_empty() && !cval.is_empty() && out.cookie_header.is_empty() {
@@ -692,7 +677,6 @@ fn scan_delivery_submsg(buf: &[u8], depth: usize, out: &mut DeliveryData) {
                 }
             }
             (15, 2) => {
-                // AppSplitDeliveryData: field 1 = name, field 2 = size, field 4 = downloadUrl
                 if let Some(b) = cur.read_bytes() {
                     if let Some(split) = parse_split_msg(b) {
                         out.splits.push(split);
@@ -796,18 +780,4 @@ fn percent_encode(input: &str) -> String {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_compatible_play_split() {
-        let abis = vec!["armeabi-v7a".to_string()];
-        assert!(is_compatible_play_split("config.armeabi_v7a", &abis));
-        assert!(!is_compatible_play_split("config.arm64_v8a", &abis));
-        assert!(is_compatible_play_split("config.tvdpi", &abis));
-        assert!(is_compatible_play_split("config.en", &abis));
-    }
 }

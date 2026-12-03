@@ -21,45 +21,79 @@ import dev.ferrofoundry.ferrostore.model.StoreApp
 import dev.ferrofoundry.ferrostore.model.TvCompatTier
 import java.util.Locale
 
+/**
+ * Ferro-Foundry Liquid-Glass Palette & Geometric Typography
+ */
 object FerroPalette {
-    const val BG = 0xFF0B0E14.toInt()
-    const val RAIL = 0xFF111620.toInt()
-    const val SURFACE = 0xFF171D29.toInt()
-    const val SURFACE_FOCUS = 0xFF212A3B.toInt()
+    const val BG = 0xFF090C12.toInt()
+    const val RAIL = 0xEE0E131D.toInt()
+    const val GLASS_CARD = 0xCC151C28.toInt()
+    const val GLASS_CARD_FOCUS = 0xF21E283A.toInt()
+    const val GLASS_PILL = 0xB3192130.toInt()
+    const val GLASS_PILL_FOCUS = 0xFF232E42.toInt()
+    const val GLASS_STROKE = 0x38FFFFFF.toInt()
+    const val GLASS_STROKE_FOCUS = 0xFFFF6B35.toInt()
     const val ACCENT = 0xFFFF6B35.toInt()
-    const val GREEN = 0xFF2EA043.toInt()
-    const val BLUE = 0xFF388BFD.toInt()
-    const val AMBER = 0xFFD29922.toInt()
-    const val RED = 0xFFDA3633.toInt()
-    const val TEXT = 0xFFF0F6FC.toInt()
-    const val MUTED = 0xFF8B949E.toInt()
-    const val BORDER = 0xFF263042.toInt()
+    const val ACCENT_GLOW = 0xFFFF8559.toInt()
+    const val GREEN = 0xFF3FB950.toInt()
+    const val BLUE = 0xFF58A6FF.toInt()
+    const val AMBER = 0xFFE3B341.toInt()
+    const val TEXT = 0xFFF4F7FB.toInt()
+    const val TEXT_SUB = 0xFFAAB4C4.toInt()
+    const val MUTED = 0xFF7D8899.toInt()
+}
+
+object FerroType {
+    val DISPLAY: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    val BODY: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+    val LABEL: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    val MONO: Typeface = Typeface.MONOSPACE
 }
 
 private val FOCUS_INTERPOLATOR = DecelerateInterpolator(1.6f)
 
 fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
-fun makeRoundedBg(fillColor: Int, strokeColor: Int, strokePx: Int, radiusPx: Float): GradientDrawable {
-    return GradientDrawable().apply {
+/**
+ * Computes exact card width so 3 full cards fit cleanly inside the right workspace
+ * with zero horizontal clipping on the 3rd card.
+ */
+fun Context.computeThreeColumnCardWidth(): Int {
+    val screenW = resources.displayMetrics.widthPixels
+    val railW = dp(212)
+    val workspaceHorizontalPad = dp(24) * 2
+    val cardMargins = dp(6) * 6 // 3 cards * (start 6dp + end 6dp)
+    val available = (screenW - railW - workspaceHorizontalPad - cardMargins).coerceAtLeast(dp(540))
+    return available / 3
+}
+
+fun makeGlassSurface(
+    topColor: Int,
+    bottomColor: Int,
+    strokeColor: Int,
+    strokePx: Int,
+    radiusPx: Float
+): GradientDrawable {
+    return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(topColor, bottomColor)).apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = radiusPx
-        setColor(fillColor)
         if (strokePx > 0) setStroke(strokePx, strokeColor)
     }
 }
 
-fun makeFocusStateDrawable(
+fun makeLiquidGlassDrawable(
     context: Context,
-    idleFill: Int = FerroPalette.SURFACE,
-    focusFill: Int = FerroPalette.SURFACE_FOCUS,
-    idleBorder: Int = FerroPalette.BORDER,
-    focusBorder: Int = FerroPalette.ACCENT,
-    radiusDp: Int = 10
+    idleTop: Int = 0xCC18202E.toInt(),
+    idleBottom: Int = 0xCC111722.toInt(),
+    focusTop: Int = 0xF5243044.toInt(),
+    focusBottom: Int = 0xF5192232.toInt(),
+    idleBorder: Int = FerroPalette.GLASS_STROKE,
+    focusBorder: Int = FerroPalette.GLASS_STROKE_FOCUS,
+    radiusDp: Int = 18
 ): StateListDrawable {
     val rad = context.dp(radiusDp).toFloat()
-    val focused = makeRoundedBg(focusFill, focusBorder, context.dp(2), rad)
-    val idle = makeRoundedBg(idleFill, idleBorder, context.dp(1), rad)
+    val focused = makeGlassSurface(focusTop, focusBottom, focusBorder, context.dp(2), rad)
+    val idle = makeGlassSurface(idleTop, idleBottom, idleBorder, context.dp(1), rad)
     return StateListDrawable().apply {
         addState(intArrayOf(android.R.attr.state_focused), focused)
         addState(intArrayOf(android.R.attr.state_pressed), focused)
@@ -68,10 +102,10 @@ fun makeFocusStateDrawable(
 }
 
 /**
- * Hardware-accelerated RenderThread focus animation: promotes to a GPU layer ONLY
+ * Hardware-accelerated RenderThread focus transition: promotes to a GPU layer ONLY
  * during the 110 ms transition and releases it immediately for 0% idle GPU draw.
  */
-fun View.attachTvFocusAnimation(scaleUp: Float = 1.035f, onFocusExtra: ((Boolean) -> Unit)? = null) {
+fun View.attachTvFocusAnimation(scaleUp: Float = 1.03f, onFocusExtra: ((Boolean) -> Unit)? = null) {
     isFocusable = true
     isClickable = true
     setOnFocusChangeListener { v, hasFocus ->
@@ -80,7 +114,7 @@ fun View.attachTvFocusAnimation(scaleUp: Float = 1.035f, onFocusExtra: ((Boolean
         v.animate()
             .scaleX(scale)
             .scaleY(scale)
-            .translationZ(if (hasFocus) 10f else 0f)
+            .translationZ(if (hasFocus) 12f else 0f)
             .setDuration(110L)
             .setInterpolator(FOCUS_INTERPOLATOR)
             .withLayer()
@@ -95,27 +129,33 @@ fun makeTvButton(
     primary: Boolean = false,
     onClick: () -> Unit
 ): TextView {
-    val idleFill = if (primary) FerroPalette.ACCENT else FerroPalette.SURFACE
-    val focusFill = if (primary) 0xFFFF8357.toInt() else FerroPalette.ACCENT
-    val idleText = if (primary) Color.BLACK else FerroPalette.TEXT
+    val idleTop = if (primary) FerroPalette.ACCENT else 0xCC1B2434.toInt()
+    val idleBottom = if (primary) 0xFFE55A28.toInt() else 0xCC131926.toInt()
+    val focusTop = if (primary) FerroPalette.ACCENT_GLOW else FerroPalette.ACCENT
+    val focusBottom = if (primary) FerroPalette.ACCENT else 0xFFE55A28.toInt()
+    val idleText = if (primary) 0xFF0A0D12.toInt() else FerroPalette.TEXT
 
     return TextView(context).apply {
         text = label
-        textSize = 13f
-        typeface = Typeface.DEFAULT_BOLD
+        textSize = 12.5f
+        typeface = FerroType.LABEL
+        letterSpacing = 0.02f
         setTextColor(idleText)
         gravity = Gravity.CENTER
-        setPadding(context.dp(16), context.dp(9), context.dp(16), context.dp(9))
-        background = makeFocusStateDrawable(
+        // Full rounded-pill stadium corners (999dp)
+        setPadding(context.dp(18), context.dp(9), context.dp(18), context.dp(9))
+        background = makeLiquidGlassDrawable(
             context = context,
-            idleFill = idleFill,
-            focusFill = focusFill,
-            idleBorder = if (primary) FerroPalette.ACCENT else FerroPalette.BORDER,
-            focusBorder = FerroPalette.TEXT,
-            radiusDp = 8
+            idleTop = idleTop,
+            idleBottom = idleBottom,
+            focusTop = focusTop,
+            focusBottom = focusBottom,
+            idleBorder = if (primary) 0x66FFFFFF else FerroPalette.GLASS_STROKE,
+            focusBorder = 0xCCFFFFFF.toInt(),
+            radiusDp = 999
         )
         attachTvFocusAnimation(1.04f) { focused ->
-            setTextColor(if (focused || primary) Color.BLACK else FerroPalette.TEXT)
+            setTextColor(if (focused || primary) 0xFF0A0D12.toInt() else FerroPalette.TEXT)
         }
         setOnClickListener { onClick() }
     }
@@ -125,19 +165,22 @@ fun makeTvEditText(context: Context, hintText: String, initial: String = ""): Ed
     return EditText(context).apply {
         setText(initial)
         hint = hintText
+        typeface = FerroType.BODY
         setTextColor(FerroPalette.TEXT)
         setHintTextColor(FerroPalette.MUTED)
         textSize = 13f
         isSingleLine = true
-        imeOptions = EditorInfo.IME_ACTION_DONE
-        setPadding(context.dp(12), context.dp(9), context.dp(12), context.dp(9))
-        background = makeFocusStateDrawable(
+        imeOptions = EditorInfo.IME_ACTION_SEARCH
+        setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(10))
+        background = makeLiquidGlassDrawable(
             context = context,
-            idleFill = FerroPalette.SURFACE,
-            focusFill = FerroPalette.SURFACE_FOCUS,
-            idleBorder = FerroPalette.BORDER,
+            idleTop = 0xCC141B27.toInt(),
+            idleBottom = 0xCC0F141E.toInt(),
+            focusTop = 0xF21D2738.toInt(),
+            focusBottom = 0xF2151D2B.toInt(),
+            idleBorder = FerroPalette.GLASS_STROKE,
             focusBorder = FerroPalette.ACCENT,
-            radiusDp = 8
+            radiusDp = 999
         )
     }
 }
@@ -146,11 +189,14 @@ fun makeBadgeView(context: Context, label: String, color: Int): TextView {
     return TextView(context).apply {
         text = label
         textSize = 10f
-        typeface = Typeface.DEFAULT_BOLD
+        typeface = FerroType.LABEL
+        letterSpacing = 0.03f
         setTextColor(color)
-        setPadding(context.dp(7), context.dp(2), context.dp(7), context.dp(2))
-        val bgColor = Color.argb(46, Color.red(color), Color.green(color), Color.blue(color))
-        background = makeRoundedBg(bgColor, 0, 0, context.dp(5).toFloat())
+        setPadding(context.dp(9), context.dp(3), context.dp(9), context.dp(3))
+        val topBg = Color.argb(48, Color.red(color), Color.green(color), Color.blue(color))
+        val botBg = Color.argb(26, Color.red(color), Color.green(color), Color.blue(color))
+        val stroke = Color.argb(90, Color.red(color), Color.green(color), Color.blue(color))
+        background = makeGlassSurface(topBg, botBg, stroke, context.dp(1), context.dp(999).toFloat())
     }
 }
 
@@ -170,6 +216,7 @@ fun formatBytes(bytes: Long): String {
 class AppCardAdapter(
     private val context: Context,
     private val iconLoader: IconLoader,
+    private val cardWidthPx: Int,
     private val onSelect: (StoreApp) -> Unit
 ) : RecyclerView.Adapter<AppCardAdapter.Holder>() {
 
@@ -187,12 +234,12 @@ class AppCardAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = RecyclerView.LayoutParams(context.dp(232), context.dp(140)).apply {
+            layoutParams = RecyclerView.LayoutParams(cardWidthPx, context.dp(146)).apply {
                 setMargins(context.dp(6), context.dp(6), context.dp(6), context.dp(6))
             }
-            setPadding(context.dp(13), context.dp(12), context.dp(13), context.dp(12))
-            background = makeFocusStateDrawable(context, radiusDp = 12)
-            attachTvFocusAnimation(1.04f)
+            setPadding(context.dp(14), context.dp(13), context.dp(14), context.dp(12))
+            background = makeLiquidGlassDrawable(context, radiusDp = 18)
+            attachTvFocusAnimation(1.03f)
         }
 
         val header = LinearLayout(context).apply {
@@ -200,25 +247,33 @@ class AppCardAdapter(
             gravity = Gravity.CENTER_VERTICAL
         }
         val iconView = ImageView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(context.dp(40), context.dp(40))
+            layoutParams = LinearLayout.LayoutParams(context.dp(42), context.dp(42))
             scaleType = ImageView.ScaleType.CENTER_CROP
-            background = makeRoundedBg(FerroPalette.RAIL, 0, 0, context.dp(8).toFloat())
+            clipToOutline = true
+            background = makeGlassSurface(
+                0xFF1D2636.toInt(),
+                0xFF121824.toInt(),
+                FerroPalette.GLASS_STROKE,
+                context.dp(1),
+                context.dp(12).toFloat()
+            )
         }
         val titleCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = context.dp(10)
+                marginStart = context.dp(11)
             }
         }
         val titleView = TextView(context).apply {
             textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         val subView = TextView(context).apply {
             textSize = 11f
+            typeface = FerroType.BODY
             setTextColor(FerroPalette.MUTED)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -230,7 +285,8 @@ class AppCardAdapter(
 
         val summaryView = TextView(context).apply {
             textSize = 11.5f
-            setTextColor(FerroPalette.MUTED)
+            typeface = FerroType.BODY
+            setTextColor(FerroPalette.TEXT_SUB)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
@@ -252,7 +308,7 @@ class AppCardAdapter(
         }
         val rightView = TextView(context).apply {
             textSize = 10.5f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = FerroType.LABEL
             setTextColor(FerroPalette.MUTED)
         }
         footer.addView(compatView)
@@ -278,12 +334,10 @@ class AppCardAdapter(
         val c = compatColor(app.compatTier)
         holder.compatView.text = app.compatTier.badge
         holder.compatView.setTextColor(c)
-        holder.compatView.background = makeRoundedBg(
-            Color.argb(46, Color.red(c), Color.green(c), Color.blue(c)),
-            0,
-            0,
-            context.dp(5).toFloat()
-        )
+        val topBg = Color.argb(48, Color.red(c), Color.green(c), Color.blue(c))
+        val botBg = Color.argb(26, Color.red(c), Color.green(c), Color.blue(c))
+        val stroke = Color.argb(90, Color.red(c), Color.green(c), Color.blue(c))
+        holder.compatView.background = makeGlassSurface(topBg, botBg, stroke, context.dp(1), context.dp(999).toFloat())
 
         when {
             hasUpdate -> {

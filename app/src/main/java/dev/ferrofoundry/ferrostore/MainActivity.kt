@@ -1,8 +1,8 @@
 package dev.ferrofoundry.ferrostore
 
 import android.app.Activity
+import android.content.Context
 import android.graphics.Color
-import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,6 +11,8 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -31,14 +33,16 @@ import dev.ferrofoundry.ferrostore.model.InstalledAppInfo
 import dev.ferrofoundry.ferrostore.model.StoreApp
 import dev.ferrofoundry.ferrostore.ui.AppCardAdapter
 import dev.ferrofoundry.ferrostore.ui.FerroPalette
+import dev.ferrofoundry.ferrostore.ui.FerroType
 import dev.ferrofoundry.ferrostore.ui.IconLoader
 import dev.ferrofoundry.ferrostore.ui.attachTvFocusAnimation
 import dev.ferrofoundry.ferrostore.ui.compatColor
+import dev.ferrofoundry.ferrostore.ui.computeThreeColumnCardWidth
 import dev.ferrofoundry.ferrostore.ui.dp
 import dev.ferrofoundry.ferrostore.ui.formatBytes
 import dev.ferrofoundry.ferrostore.ui.makeBadgeView
-import dev.ferrofoundry.ferrostore.ui.makeFocusStateDrawable
-import dev.ferrofoundry.ferrostore.ui.makeRoundedBg
+import dev.ferrofoundry.ferrostore.ui.makeGlassSurface
+import dev.ferrofoundry.ferrostore.ui.makeLiquidGlassDrawable
 import dev.ferrofoundry.ferrostore.ui.makeTvButton
 import dev.ferrofoundry.ferrostore.ui.makeTvEditText
 import org.json.JSONArray
@@ -78,6 +82,7 @@ class MainActivity : Activity() {
     private var installedMap: Map<String, InstalledAppInfo> = emptyMap()
     private var syncBusy = false
     private var syncStatus = "Rust core ready"
+    private var cardWidthPx = 0
     private val diagLogs = ArrayList<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,7 +94,8 @@ class MainActivity : Activity() {
         tracker = InstalledAppsTracker(applicationContext)
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
-        diagLogs += "FerroStore v0.4.0-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        cardWidthPx = computeThreeColumnCardWidth()
+        diagLogs += "FerroStore v0.5.0-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncIfEmpty = true)
@@ -113,38 +119,45 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun hideKeyboard(view: View) {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(view.windowToken, 0)
+    }
+
     private fun buildRootLayout(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(FerroPalette.BG)
+            background = makeGlassSurface(0xFF0C1018.toInt(), 0xFF07090E.toInt(), 0, 0, 0f)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
 
+        // Liquid-Glass Navigation Rail
         val rail = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(FerroPalette.RAIL)
+            background = makeGlassSurface(0xF0111723.toInt(), 0xF00B0F18.toInt(), FerroPalette.GLASS_STROKE, dp(1), 0f)
             setPadding(dp(16), dp(22), dp(16), dp(18))
             layoutParams = LinearLayout.LayoutParams(dp(212), ViewGroup.LayoutParams.MATCH_PARENT)
         }
 
         rail.addView(TextView(this).apply {
             text = "FERROSTORE"
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.08f
+            textSize = 17f
+            typeface = FerroType.DISPLAY
+            letterSpacing = 0.12f
             setTextColor(FerroPalette.ACCENT)
         })
         rail.addView(TextView(this).apply {
             text = "Rust Core • ${profile.primaryAbi}"
             textSize = 11f
+            typeface = FerroType.BODY
             setTextColor(FerroPalette.MUTED)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(18) }
+            ).apply { topMargin = dp(2); bottomMargin = dp(20) }
         })
 
         navButtons = LinkedHashMap()
@@ -152,25 +165,27 @@ class MainActivity : Activity() {
             val btn = TextView(this).apply {
                 text = tab.label
                 textSize = 13.5f
-                typeface = Typeface.DEFAULT_BOLD
+                typeface = FerroType.LABEL
                 setTextColor(FerroPalette.MUTED)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setPadding(dp(16), dp(10), dp(16), dp(10))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(6) }
-                background = makeFocusStateDrawable(
+                background = makeLiquidGlassDrawable(
                     context = this@MainActivity,
-                    idleFill = Color.TRANSPARENT,
-                    focusFill = FerroPalette.ACCENT,
+                    idleTop = Color.TRANSPARENT,
+                    idleBottom = Color.TRANSPARENT,
+                    focusTop = FerroPalette.ACCENT_GLOW,
+                    focusBottom = FerroPalette.ACCENT,
                     idleBorder = Color.TRANSPARENT,
-                    focusBorder = FerroPalette.ACCENT,
-                    radiusDp = 8
+                    focusBorder = 0xCCFFFFFF.toInt(),
+                    radiusDp = 999
                 )
                 attachTvFocusAnimation(1.03f) { focused ->
                     setTextColor(
                         when {
-                            focused -> Color.BLACK
+                            focused -> 0xFF0A0D12.toInt()
                             activeTab == tab -> FerroPalette.TEXT
                             else -> FerroPalette.MUTED
                         }
@@ -179,6 +194,7 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     selectedApp = null
                     activeTab = tab
+                    statusBanner.visibility = View.GONE
                     updateNavHighlight()
                     renderActiveView()
                 }
@@ -194,26 +210,30 @@ class MainActivity : Activity() {
         railStatusView = TextView(this).apply {
             text = "ADB ${prefs.adbHost}:${prefs.adbPort}"
             textSize = 11f
+            typeface = FerroType.BODY
             setTextColor(FerroPalette.MUTED)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = makeGlassSurface(0x88161E2C.toInt(), 0x88101622.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(999).toFloat())
         }
         rail.addView(railStatusView)
 
         val rightCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-            setPadding(dp(26), dp(18), dp(26), dp(18))
+            setPadding(dp(24), dp(18), dp(24), dp(18))
         }
 
         statusBanner = TextView(this).apply {
             visibility = View.GONE
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
+            textSize = 12.5f
+            typeface = FerroType.LABEL
             setTextColor(FerroPalette.TEXT)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setPadding(dp(18), dp(10), dp(18), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) }
+            setOnClickListener { visibility = View.GONE }
         }
         rightCol.addView(statusBanner)
 
@@ -239,14 +259,30 @@ class MainActivity : Activity() {
             val selected = tab == activeTab && selectedApp == null
             if (!view.isFocused) {
                 view.setTextColor(if (selected) FerroPalette.TEXT else FerroPalette.MUTED)
+                view.background = makeLiquidGlassDrawable(
+                    context = this,
+                    idleTop = if (selected) 0xCC1E283A.toInt() else Color.TRANSPARENT,
+                    idleBottom = if (selected) 0xCC151D2B.toInt() else Color.TRANSPARENT,
+                    focusTop = FerroPalette.ACCENT_GLOW,
+                    focusBottom = FerroPalette.ACCENT,
+                    idleBorder = if (selected) FerroPalette.GLASS_STROKE else Color.TRANSPARENT,
+                    focusBorder = 0xCCFFFFFF.toInt(),
+                    radiusDp = 999
+                )
             }
         }
     }
 
-    private fun showBanner(message: String, bgColor: Int) {
+    private fun showBanner(message: String, topColor: Int, bottomColor: Int = topColor) {
         mainHandler.post {
             statusBanner.text = message
-            statusBanner.background = makeRoundedBg(bgColor, 0, 0, dp(9).toFloat())
+            statusBanner.background = makeGlassSurface(
+                topColor,
+                bottomColor,
+                0x44FFFFFF,
+                dp(1),
+                dp(999).toFloat()
+            )
             statusBanner.visibility = View.VISIBLE
             railStatusView.text = if (syncBusy) syncStatus else "ADB ${prefs.adbHost}:${prefs.adbPort}"
         }
@@ -306,7 +342,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(18) }
+            ).apply { bottomMargin = dp(16) }
         }
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -315,12 +351,13 @@ class MainActivity : Activity() {
         titleCol.addView(TextView(this).apply {
             text = "Discover TV Apps"
             textSize = 24f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
         })
         titleCol.addView(TextView(this).apply {
             text = "${catalogApps.size} cached • $syncStatus"
             textSize = 12.5f
+            typeface = FerroType.BODY
             setTextColor(FerroPalette.MUTED)
         })
         header.addView(titleCol)
@@ -340,23 +377,99 @@ class MainActivity : Activity() {
             col.addView(TextView(this).apply {
                 text = "Catalog is empty. Press 'Sync Obtainium' for upstream TV essentials or 'Sync All Catalogs' to stream F-Droid & IzzyOnDroid."
                 textSize = 14f
-                setTextColor(FerroPalette.MUTED)
-                setPadding(dp(18), dp(18), dp(18), dp(18))
-                background = makeRoundedBg(FerroPalette.SURFACE, FerroPalette.BORDER, dp(1), dp(12).toFloat())
+                typeface = FerroType.BODY
+                setTextColor(FerroPalette.TEXT_SUB)
+                setPadding(dp(20), dp(18), dp(20), dp(18))
+                background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(18).toFloat())
             })
         } else {
+            // Featured Liquid-Glass Spotlight Pill for top TV-Native app
+            val featured = catalogApps.firstOrNull { it.compatTier.name == "TV_NATIVE" } ?: catalogApps.first()
+            val featInst = installedMap[featured.packageName]
+            val heroCard = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(20), dp(16), dp(20), dp(16))
+                background = makeGlassSurface(0xE61D273B.toInt(), 0xE6121826.toInt(), 0x4DFFFFFF.toInt(), dp(1), dp(22).toFloat())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(14) }
+            }
+            val heroIcon = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(16) }
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                clipToOutline = true
+                background = makeGlassSurface(0xFF222D42.toInt(), 0xFF141B29.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(16).toFloat())
+            }
+            iconLoader.load(featured.iconUrl, heroIcon)
+            heroCard.addView(heroIcon)
+
+            val heroMeta = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(14)
+                }
+            }
+            heroMeta.addView(TextView(this).apply {
+                text = "FEATURED FOR ANDROID TV  •  ${featured.source.label.uppercase()}"
+                textSize = 10f
+                typeface = FerroType.LABEL
+                letterSpacing = 0.10f
+                setTextColor(FerroPalette.ACCENT)
+            })
+            heroMeta.addView(TextView(this).apply {
+                text = "${featured.name}  v${featured.versionName}"
+                textSize = 18f
+                typeface = FerroType.DISPLAY
+                setTextColor(FerroPalette.TEXT)
+                maxLines = 1
+            })
+            heroMeta.addView(TextView(this).apply {
+                text = featured.summary
+                textSize = 12f
+                typeface = FerroType.BODY
+                setTextColor(FerroPalette.TEXT_SUB)
+                maxLines = 1
+            })
+            heroCard.addView(heroMeta)
+
+            val heroBtnText = if (featInst != null && featured.versionCode > featInst.versionCode) {
+                "Update"
+            } else if (featInst != null) {
+                "Open"
+            } else {
+                "Install"
+            }
+            heroCard.addView(makeTvButton(this, heroBtnText, primary = true) {
+                if (featInst != null && featured.versionCode <= featInst.versionCode) {
+                    tracker.launchApp(featured.packageName)
+                } else {
+                    enqueueAppInstall(featured)
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(8)
+                }
+            })
+            heroCard.addView(makeTvButton(this, "Details") {
+                selectedApp = featured
+                renderActiveView()
+            })
+            col.addView(heroCard)
+
             val grouped = catalogApps.groupBy { it.category }.entries.sortedByDescending { it.value.size }
             for ((category, list) in grouped) {
                 col.addView(TextView(this).apply {
-                    text = "$category (${list.size})"
-                    textSize = 16f
-                    typeface = Typeface.DEFAULT_BOLD
+                    text = "$category  (${list.size})"
+                    textSize = 15.5f
+                    typeface = FerroType.DISPLAY
                     setTextColor(FerroPalette.TEXT)
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply {
-                        topMargin = dp(12)
+                        topMargin = dp(10)
                         bottomMargin = dp(6)
                     }
                 })
@@ -367,9 +480,9 @@ class MainActivity : Activity() {
                     itemAnimator = null
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        dp(156)
+                        dp(160)
                     )
-                    adapter = AppCardAdapter(this@MainActivity, iconLoader) { app ->
+                    adapter = AppCardAdapter(this@MainActivity, iconLoader, cardWidthPx) { app ->
                         selectedApp = app
                         renderActiveView()
                     }.apply { submit(list.take(25), installedMap) }
@@ -389,18 +502,19 @@ class MainActivity : Activity() {
         val authLabel = if (prefs.playAuthToken.isNotBlank()) {
             "Play Session: ${prefs.playAuthEmail} (${prefs.playAuthMode})"
         } else {
-            "Play Session: auto-acquires Aurora anonymous token on Play search"
+            "Play Session: sign in via microG in Sources (or Aurora dispenser) to search Play Store"
         }
 
         col.addView(TextView(this).apply {
             text = "Search All Sources & Google Play"
             textSize = 23f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
         })
         col.addView(TextView(this).apply {
             text = authLabel
             textSize = 12f
+            typeface = FerroType.BODY
             setTextColor(FerroPalette.MUTED)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -416,12 +530,12 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(14) }
         }
-        val searchBox = makeTvEditText(this, "Type app name (e.g. JioCinema, Netflix, VLC, Kodi)...").apply {
+        val searchBox = makeTvEditText(this, "Type app name (e.g. Nuvio, JioCinema, VLC, Kodi)...").apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(10)
             }
         }
-        val gridAdapter = AppCardAdapter(this, iconLoader) { app ->
+        val gridAdapter = AppCardAdapter(this, iconLoader, cardWidthPx) { app ->
             selectedApp = app
             renderActiveView()
         }
@@ -436,6 +550,7 @@ class MainActivity : Activity() {
         }
 
         fun runPlaySearch() {
+            hideKeyboard(searchBox)
             val q = searchBox.text.toString().trim()
             if (q.isEmpty()) {
                 showBanner("Enter an app name first to search Play Store", 0xFF4A2C16.toInt())
@@ -445,29 +560,41 @@ class MainActivity : Activity() {
             syncWorker.execute {
                 var token = prefs.playAuthToken
                 var gsf = prefs.playGsfId
+
+                // Auto-try microG account first if installed & signed in, otherwise Aurora dispenser
                 if (token.isBlank()) {
-                    val sessRaw = FerroNative.nativeAcquireAuroraSession(
-                        prefs.auroraDispenserUrl,
-                        profile.model,
-                        profile.sdkInt,
-                        profile.abisCsv
-                    )
-                    if (sessRaw.startsWith("ERR:")) {
-                        showBanner("Aurora dispenser failed: $sessRaw", 0xFF4D1A1A.toInt())
-                        return@execute
+                    val mgRes = microGBridge.fetchMicroGPlayToken(this@MainActivity)
+                    if (mgRes.isSuccess) {
+                        val (email, mgToken) = mgRes.getOrThrow()
+                        token = mgToken
+                        gsf = microGBridge.readGsfIdHex()
+                        prefs.playAuthEmail = email
+                        prefs.playAuthToken = token
+                        prefs.playGsfId = gsf
+                        prefs.playAuthMode = "MICROG_ACCOUNT"
+                    } else {
+                        val sessRaw = FerroNative.nativeAcquireAuroraSession(
+                            prefs.auroraDispenserUrl,
+                            profile.model,
+                            profile.sdkInt,
+                            profile.abisCsv
+                        )
+                        if (sessRaw.startsWith("ERR:")) {
+                            showBanner(sessRaw, 0xFF4D1A1A.toInt())
+                            return@execute
+                        }
+                        val obj = JSONObject(sessRaw)
+                        token = obj.optString("authToken")
+                        gsf = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
+                        prefs.playAuthEmail = obj.optString("email", "anonymous@aurora")
+                        prefs.playAuthToken = token
+                        prefs.playGsfId = gsf
+                        prefs.playAuthMode = "AURORA_ANON"
                     }
-                    val obj = JSONObject(sessRaw)
-                    token = obj.optString("authToken")
-                    gsf = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
-                    prefs.playAuthEmail = obj.optString("email", "anonymous@aurora")
-                    prefs.playAuthToken = token
-                    prefs.playGsfId = gsf
-                    prefs.playAuthMode = "AURORA_ANON"
                 }
 
                 val raw = FerroNative.nativePlaySearch(token, gsf, q, profile.sdkInt, profile.abisCsv)
                 if (raw.startsWith("ERR:")) {
-                    // Clear stale token on 401/auth error so next attempt refreshes cleanly
                     prefs.playAuthToken = ""
                     showBanner(raw, 0xFF4D1A1A.toInt())
                     appendLog("Play search error: $raw")
@@ -484,20 +611,29 @@ class MainActivity : Activity() {
             }
         }
 
+        searchBox.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                runPlaySearch()
+                true
+            } else {
+                false
+            }
+        }
+
         bar.addView(searchBox)
         bar.addView(makeTvButton(this, "Search Play", primary = true) { runPlaySearch() }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
         })
-        bar.addView(makeTvButton(this, "All") { sourceFilter = null; runLocalQuery() }.apply {
+        bar.addView(makeTvButton(this, "All") { hideKeyboard(searchBox); sourceFilter = null; runLocalQuery() }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
         })
-        bar.addView(makeTvButton(this, "Play") { sourceFilter = CatalogSource.PLAY; runLocalQuery() }.apply {
+        bar.addView(makeTvButton(this, "Play") { hideKeyboard(searchBox); sourceFilter = CatalogSource.PLAY; runLocalQuery() }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
         })
-        bar.addView(makeTvButton(this, "Obtainium") { sourceFilter = CatalogSource.OBTAINIUM; runLocalQuery() }.apply {
+        bar.addView(makeTvButton(this, "Obtainium") { hideKeyboard(searchBox); sourceFilter = CatalogSource.OBTAINIUM; runLocalQuery() }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
         })
-        bar.addView(makeTvButton(this, "F-Droid") { sourceFilter = CatalogSource.FDROID; runLocalQuery() })
+        bar.addView(makeTvButton(this, "F-Droid") { hideKeyboard(searchBox); sourceFilter = CatalogSource.FDROID; runLocalQuery() })
         col.addView(bar)
 
         val grid = RecyclerView(this).apply {
@@ -534,7 +670,7 @@ class MainActivity : Activity() {
         header.addView(TextView(this).apply {
             text = "Available Updates (${updatable.size})"
             textSize = 23f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
@@ -549,6 +685,7 @@ class MainActivity : Activity() {
             col.addView(TextView(this).apply {
                 text = "All tracked apps are up to date."
                 textSize = 14f
+                typeface = FerroType.BODY
                 setTextColor(FerroPalette.MUTED)
             })
         } else {
@@ -576,7 +713,7 @@ class MainActivity : Activity() {
         col.addView(TextView(this).apply {
             text = "Installed User Apps (${list.size})"
             textSize = 23f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -616,9 +753,9 @@ class MainActivity : Activity() {
             ).apply { bottomMargin = dp(14) }
         }
         header.addView(TextView(this).apply {
-            text = "Catalog Sources (Play, microG, Aurora, Obtainium, F-Droid)"
-            textSize = 21f
-            typeface = Typeface.DEFAULT_BOLD
+            text = "Catalog Sources"
+            textSize = 23f
+            typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
@@ -627,20 +764,20 @@ class MainActivity : Activity() {
         })
         col.addView(header)
 
-        // 1. Play Store via Aurora & microG Card
+        // 1. Play Store via microG & Aurora Card
         val playBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            background = makeRoundedBg(FerroPalette.SURFACE, FerroPalette.BORDER, dp(1), dp(12).toFloat())
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(20).toFloat())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(14) }
         }
         playBox.addView(TextView(this).apply {
-            text = "Google Play Store Bridge (Aurora Anonymous + microG)"
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
+            text = "Google Play Store Bridge (microG Account + Aurora Dispenser)"
+            textSize = 15.5f
+            typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
         })
         val mgSummary = buildString {
@@ -648,21 +785,59 @@ class MainActivity : Activity() {
             append("  •  GSF ID: ").append(mg.gsfIdHex.ifBlank { "none" })
             append("  •  Accounts: ").append(mg.googleAccounts.joinToString().ifBlank { "none" })
             if (prefs.playAuthEmail.isNotBlank()) {
-                append("\nActive Session: ${prefs.playAuthEmail} [${prefs.playAuthMode}]")
+                append("
+Active Session: ${prefs.playAuthEmail} [${prefs.playAuthMode}]")
             }
         }
         playBox.addView(TextView(this).apply {
             text = mgSummary
             textSize = 12f
-            setTextColor(FerroPalette.MUTED)
+            typeface = FerroType.BODY
+            setTextColor(FerroPalette.TEXT_SUB)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4); bottomMargin = dp(10) }
+            ).apply { topMargin = dp(6); bottomMargin = dp(12) }
         })
 
+        val playBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        playBtnRow.addView(makeTvButton(this, "Use microG Google Account", primary = mg.microGInstalled) {
+            showBanner("Authenticating via microG AccountManager...", 0xFF1F3A5F.toInt())
+            syncWorker.execute {
+                val res = microGBridge.fetchMicroGPlayToken(this@MainActivity)
+                res.onSuccess { (email, token) ->
+                    prefs.playAuthEmail = email
+                    prefs.playAuthToken = token
+                    prefs.playGsfId = microGBridge.readGsfIdHex()
+                    prefs.playAuthMode = "MICROG_ACCOUNT"
+                    appendLog("microG Play session active: $email")
+                    showBanner("microG Play session active: $email", 0xFF163A24.toInt())
+                    mainHandler.post { renderActiveView() }
+                }.onFailure { err ->
+                    appendLog("microG auth error: ${err.message}")
+                    showBanner("microG auth error: ${err.message}", 0xFF4D1A1A.toInt())
+                }
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
+        })
+        if (!mg.microGInstalled) {
+            playBtnRow.addView(makeTvButton(this, "Sync microG GmsCore (~35 MB)", primary = true) {
+                syncObtainiumOnly()
+                showBanner("Syncing microG Services Core + Companion—install both from Home!", 0xFF1F3A5F.toInt())
+            })
+        }
+        playBox.addView(playBtnRow)
+
         val auroraInput = makeTvEditText(this, "https://auroraoss.com/api/auth", prefs.auroraDispenserUrl)
-        playBox.addView(buildInputActionRow(auroraInput, "Aurora Anon Login") {
+        playBox.addView(buildInputActionRow(auroraInput, "Aurora Dispenser Login") {
+            hideKeyboard(auroraInput)
             val u = auroraInput.text.toString().trim()
             prefs.auroraDispenserUrl = u
             showBanner("Requesting Aurora anonymous TV session...", 0xFF1F3A5F.toInt())
@@ -684,48 +859,13 @@ class MainActivity : Activity() {
                 }
             }
         })
-
-        val playBtnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
-        }
-        playBtnRow.addView(makeTvButton(this, "Use microG Google Account") {
-            showBanner("Authenticating via microG AccountManager...", 0xFF1F3A5F.toInt())
-            syncWorker.execute {
-                val res = microGBridge.fetchMicroGPlayToken(this@MainActivity)
-                res.onSuccess { (email, token) ->
-                    prefs.playAuthEmail = email
-                    prefs.playAuthToken = token
-                    prefs.playGsfId = microGBridge.readGsfIdHex()
-                    prefs.playAuthMode = "MICROG_ACCOUNT"
-                    appendLog("microG Play session active: $email")
-                    showBanner("microG Play session active: $email", 0xFF163A24.toInt())
-                    mainHandler.post { renderActiveView() }
-                }.onFailure { err ->
-                    appendLog("microG auth error: ${err.message}")
-                    showBanner("microG auth error: ${err.message}", 0xFF4D1A1A.toInt())
-                }
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
-        })
-        if (!mg.microGInstalled) {
-            playBtnRow.addView(makeTvButton(this, "Install microG GmsCore", primary = true) {
-                syncObtainiumOnly()
-                showBanner("Syncing microG GmsCore from GitHub—find it on Home after sync!", 0xFF1F3A5F.toInt())
-            })
-        }
-        playBox.addView(playBtnRow)
         col.addView(playBox)
 
         // 2. Obtainium Multi-Forge Tracker & JSON Importer
         val obtBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            background = makeRoundedBg(FerroPalette.SURFACE, FerroPalette.BORDER, dp(1), dp(12).toFloat())
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(20).toFloat())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -734,13 +874,14 @@ class MainActivity : Activity() {
         val tracked = db.getGitHubRepos()
         obtBox.addView(TextView(this).apply {
             text = "Obtainium Multi-Forge Tracker (${tracked.size} repos — GitHub, GitLab, Codeberg)"
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
+            textSize = 15.5f
+            typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
         })
         val repoInput = makeTvEditText(this, "owner/repo OR https://gitlab.com/group/proj OR https://codeberg.org/user/repo")
         obtBox.addView(buildInputActionRow(repoInput, "Track Repo") {
+            hideKeyboard(repoInput)
             val r = repoInput.text.toString().trim()
             if (r.contains('/')) {
                 db.addGitHubRepo(r)
@@ -750,6 +891,7 @@ class MainActivity : Activity() {
         })
         val obtJsonInput = makeTvEditText(this, "Paste Obtainium export JSON ({apps: [...]}) to bulk import")
         obtBox.addView(buildInputActionRow(obtJsonInput, "Import Obtainium JSON") {
+            hideKeyboard(obtJsonInput)
             val raw = obtJsonInput.text.toString().trim()
             if (raw.startsWith("{") || raw.startsWith("[")) {
                 syncWorker.execute {
@@ -769,11 +911,12 @@ class MainActivity : Activity() {
             }
         })
         for (repo in tracked) {
+            val filterNote = if (repo.assetFilter.isNotBlank()) " [filter: ${repo.assetFilter}]" else ""
             obtBox.addView(buildActionRow(
                 title = repo.displayName,
-                subtitle = "${repo.ownerRepo} (${repo.packageName})",
+                subtitle = "${repo.ownerRepo} (${repo.packageName})$filterNote",
                 actions = listOf("Remove" to {
-                    db.removeGitHubRepo(repo.ownerRepo)
+                    db.removeGitHubRepo(repo.id)
                     renderActiveView()
                 })
             ))
@@ -783,8 +926,8 @@ class MainActivity : Activity() {
         // 3. F-Droid & IzzyOnDroid Repositories
         val fdBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            background = makeRoundedBg(FerroPalette.SURFACE, FerroPalette.BORDER, dp(1), dp(12).toFloat())
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(20).toFloat())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -792,8 +935,8 @@ class MainActivity : Activity() {
         }
         fdBox.addView(TextView(this).apply {
             text = "F-Droid & IzzyOnDroid Repositories (Null-Safe v2 + v1.jar Fallback)"
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
+            textSize = 15.5f
+            typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
         })
@@ -811,6 +954,7 @@ class MainActivity : Activity() {
         }
         val fdInput = makeTvEditText(this, "https://custom.fdroid.repo/repo")
         fdBox.addView(buildInputActionRow(fdInput, "Add Repo") {
+            hideKeyboard(fdInput)
             val u = fdInput.text.toString().trim()
             if (u.startsWith("http")) {
                 db.addFDroidRepo("", u)
@@ -823,6 +967,7 @@ class MainActivity : Activity() {
         // 4. Direct APK / Split-Bundle Sideload
         val directUrl = makeTvEditText(this, "http://192.168.1.10:8000/app.apk or https://.../bundle.apks")
         col.addView(buildSectionCard("Direct URL / LAN Silent Sideload (.apk, .apks, .xapk, .apkm)", directUrl, "Silent Install") {
+            hideKeyboard(directUrl)
             val u = directUrl.text.toString().trim()
             if (u.startsWith("http")) {
                 enqueueDirectUrl(u)
@@ -840,7 +985,7 @@ class MainActivity : Activity() {
         col.addView(TextView(this).apply {
             text = "Rust Loopback ADB & Diagnostics"
             textSize = 23f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -865,6 +1010,7 @@ class MainActivity : Activity() {
         row1.addView(hostIn)
         row1.addView(portIn)
         row1.addView(makeTvButton(this, "Save Target") {
+            hideKeyboard(hostIn)
             prefs.adbHost = hostIn.text.toString()
             prefs.adbPort = portIn.text.toString().toIntOrNull() ?: 5555
             appendLog("ADB target -> ${prefs.adbHost}:${prefs.adbPort}")
@@ -928,14 +1074,14 @@ class MainActivity : Activity() {
 
         val logScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            background = makeRoundedBg(FerroPalette.SURFACE, FerroPalette.BORDER, dp(1), dp(12).toFloat())
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(18).toFloat())
+            setPadding(dp(16), dp(14), dp(16), dp(14))
         }
         logScroll.addView(TextView(this).apply {
             text = diagLogs.joinToString("\n")
-            textSize = 12.5f
-            typeface = Typeface.MONOSPACE
-            setTextColor(FerroPalette.TEXT)
+            textSize = 12f
+            typeface = FerroType.MONO
+            setTextColor(FerroPalette.TEXT_SUB)
         })
         col.addView(logScroll)
         return col
@@ -947,8 +1093,8 @@ class MainActivity : Activity() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeRoundedBg(FerroPalette.SURFACE, FerroPalette.BORDER, dp(1), dp(14).toFloat())
-            setPadding(dp(22), dp(22), dp(22), dp(22))
+            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(22).toFloat())
+            setPadding(dp(24), dp(22), dp(24), dp(22))
         }
 
         val top = LinearLayout(this).apply {
@@ -961,7 +1107,7 @@ class MainActivity : Activity() {
         }
         val icon = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(64), dp(64)).apply { marginEnd = dp(16) }
-            background = makeRoundedBg(FerroPalette.RAIL, 0, 0, dp(12).toFloat())
+            background = makeGlassSurface(0xFF1D2636.toInt(), 0xFF121824.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(16).toFloat())
             scaleType = ImageView.ScaleType.CENTER_CROP
         }
         iconLoader.load(app.iconUrl, icon)
@@ -973,13 +1119,14 @@ class MainActivity : Activity() {
         }
         meta.addView(TextView(this).apply {
             text = app.name
-            textSize = 24f
-            typeface = Typeface.DEFAULT_BOLD
+            textSize = 23f
+            typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
         })
         meta.addView(TextView(this).apply {
             text = "${app.packageName} • v${app.versionName} (${app.source.label}: ${app.repoName})"
             textSize = 12.5f
+            typeface = FerroType.BODY
             setTextColor(FerroPalette.MUTED)
         })
         val badges = LinearLayout(this).apply {
@@ -997,9 +1144,9 @@ class MainActivity : Activity() {
             badges.addView(v)
         }
         addChip(makeBadgeView(this, app.compatTier.badge, compatColor(app.compatTier)))
-        addChip(makeBadgeView(this, "ABI: ${app.abis}", FerroPalette.MUTED))
-        addChip(makeBadgeView(this, "minSDK ${app.minSdk}", FerroPalette.MUTED))
-        if (app.sizeBytes > 0) addChip(makeBadgeView(this, formatBytes(app.sizeBytes), FerroPalette.MUTED))
+        addChip(makeBadgeView(this, "ABI: ${app.abis}", FerroPalette.TEXT_SUB))
+        addChip(makeBadgeView(this, "minSDK ${app.minSdk}", FerroPalette.TEXT_SUB))
+        if (app.sizeBytes > 0) addChip(makeBadgeView(this, formatBytes(app.sizeBytes), FerroPalette.TEXT_SUB))
         meta.addView(badges)
         top.addView(meta)
         card.addView(top)
@@ -1038,8 +1185,9 @@ class MainActivity : Activity() {
         }
         descScroll.addView(TextView(this).apply {
             text = app.description.ifBlank { app.summary }
-            textSize = 14f
-            setTextColor(FerroPalette.TEXT)
+            textSize = 13.5f
+            typeface = FerroType.BODY
+            setTextColor(FerroPalette.TEXT_SUB)
             setLineSpacing(dp(4).toFloat(), 1.0f)
         })
         card.addView(descScroll)
@@ -1049,16 +1197,16 @@ class MainActivity : Activity() {
     private fun buildSectionCard(title: String, input: View, btnLabel: String, onClick: () -> Unit): View {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            background = makeRoundedBg(FerroPalette.SURFACE, FerroPalette.BORDER, dp(1), dp(12).toFloat())
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(20).toFloat())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(14) }
             addView(TextView(this@MainActivity).apply {
                 text = title
-                textSize = 15f
-                typeface = Typeface.DEFAULT_BOLD
+                textSize = 15.5f
+                typeface = FerroType.DISPLAY
                 setTextColor(FerroPalette.TEXT)
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
             })
@@ -1086,8 +1234,8 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = makeRoundedBg(FerroPalette.RAIL, FerroPalette.BORDER, dp(1), dp(9).toFloat())
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            background = makeGlassSurface(0xAA131926.toInt(), 0xAA0E131D.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(14).toFloat())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1100,12 +1248,13 @@ class MainActivity : Activity() {
         textCol.addView(TextView(this).apply {
             text = title
             textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
         })
         textCol.addView(TextView(this).apply {
             text = subtitle
             textSize = 11.5f
+            typeface = FerroType.BODY
             setTextColor(FerroPalette.MUTED)
         })
         row.addView(textCol)
@@ -1119,10 +1268,6 @@ class MainActivity : Activity() {
         }
         return row
     }
-
-    // -------------------------------------------------------------------------
-    // Rust Engine Bridges (Off-Main-Thread)
-    // -------------------------------------------------------------------------
 
     private fun syncObtainiumOnly() {
         if (syncBusy) return
@@ -1164,7 +1309,6 @@ class MainActivity : Activity() {
         syncWorker.execute {
             val warnings = ArrayList<String>()
 
-            // 1. Obtainium multi-forge repos
             val ghRepos = db.getGitHubRepos().filter { it.enabled }
             val ghJson = JSONArray().apply { ghRepos.forEach { put(it.toJsonObject()) } }
             val ghRaw = FerroNative.nativeSyncMultiForgeRepos(
@@ -1185,7 +1329,6 @@ class MainActivity : Activity() {
                 warnings += ghRaw
             }
 
-            // 2. Enabled F-Droid & IzzyOnDroid repos (null-safe v2 + v1.jar fallback)
             for (repo in db.getFDroidRepos().filter { it.enabled }) {
                 val fdRaw = FerroNative.nativeSyncFDroidRepo(
                     repo.name,
@@ -1222,19 +1365,30 @@ class MainActivity : Activity() {
                 var token = prefs.playAuthToken
                 var gsf = prefs.playGsfId
                 if (token.isBlank()) {
-                    val sessRaw = FerroNative.nativeAcquireAuroraSession(
-                        prefs.auroraDispenserUrl,
-                        profile.model,
-                        profile.sdkInt,
-                        profile.abisCsv
-                    )
-                    if (!sessRaw.startsWith("ERR:")) {
-                        val obj = JSONObject(sessRaw)
-                        token = obj.optString("authToken")
-                        gsf = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
-                        prefs.playAuthEmail = obj.optString("email", "anonymous@aurora")
+                    val mgRes = microGBridge.fetchMicroGPlayToken(this@MainActivity)
+                    if (mgRes.isSuccess) {
+                        val (email, mgToken) = mgRes.getOrThrow()
+                        token = mgToken
+                        gsf = microGBridge.readGsfIdHex()
+                        prefs.playAuthEmail = email
                         prefs.playAuthToken = token
                         prefs.playGsfId = gsf
+                        prefs.playAuthMode = "MICROG_ACCOUNT"
+                    } else {
+                        val sessRaw = FerroNative.nativeAcquireAuroraSession(
+                            prefs.auroraDispenserUrl,
+                            profile.model,
+                            profile.sdkInt,
+                            profile.abisCsv
+                        )
+                        if (!sessRaw.startsWith("ERR:")) {
+                            val obj = JSONObject(sessRaw)
+                            token = obj.optString("authToken")
+                            gsf = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
+                            prefs.playAuthEmail = obj.optString("email", "anonymous@aurora")
+                            prefs.playAuthToken = token
+                            prefs.playGsfId = gsf
+                        }
                     }
                 }
                 FerroNative.nativePlayInstall(

@@ -36,6 +36,8 @@ pub struct TrackedRepoInput {
     pub display_name: String,
     pub category: String,
     pub compat_tier: String,
+    #[serde(default)]
+    pub asset_filter: String,
 }
 
 pub fn http_agent() -> ureq::Agent {
@@ -50,12 +52,10 @@ pub fn api_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(12))
         .timeout_read(Duration::from_secs(25))
-        .user_agent("FerroStoreTV/0.4 (Obtainium-Compat)")
+        .user_agent("FerroStoreTV/0.5 (Obtainium-Compat)")
         .build()
 }
 
-// Custom null-safe serde helpers so explicit JSON `null` fields in IzzyOnDroid / custom
-// F-Droid index-v2.json files never abort the stream.
 fn de_string_or_null<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
@@ -72,9 +72,6 @@ fn de_uses_sdk_or_null<'de, D: Deserializer<'de>>(d: D) -> Result<RawUsesSdk, D:
     Ok(Option::<RawUsesSdk>::deserialize(d)?.unwrap_or_default())
 }
 
-/// Streams an F-Droid `index-v2.json` directly from HTTP/gzip through a custom serde
-/// MapAccess visitor (~1-2 MB RAM). Falls back to `index-v1.jar` if `index-v2.json`
-/// is unavailable or fails.
 pub fn fetch_fdroid_repo_streaming(
     repo_name: &str,
     base_url: &str,
@@ -310,7 +307,6 @@ struct RootIndexSeed<'a, F> {
 
 impl<'de, 'a, F: FnMut(&str)> DeserializeSeed<'de> for RootIndexSeed<'a, F> {
     type Value = ();
-
     fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
         deserializer.deserialize_map(self)
     }
@@ -318,11 +314,9 @@ impl<'de, 'a, F: FnMut(&str)> DeserializeSeed<'de> for RootIndexSeed<'a, F> {
 
 impl<'de, 'a, F: FnMut(&str)> Visitor<'de> for RootIndexSeed<'a, F> {
     type Value = ();
-
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("F-Droid index-v2 root object")
     }
-
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         while let Some(key) = map.next_key::<String>()? {
             if key == "packages" {
@@ -354,7 +348,6 @@ struct PackagesMapSeed<'a, F> {
 
 impl<'de, 'a, F: FnMut(&str)> DeserializeSeed<'de> for PackagesMapSeed<'a, F> {
     type Value = ();
-
     fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
         deserializer.deserialize_map(self)
     }
@@ -362,15 +355,12 @@ impl<'de, 'a, F: FnMut(&str)> DeserializeSeed<'de> for PackagesMapSeed<'a, F> {
 
 impl<'de, 'a, F: FnMut(&str)> Visitor<'de> for PackagesMapSeed<'a, F> {
     type Value = ();
-
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("F-Droid packages map")
     }
-
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         let mut scanned: usize = 0;
         let primary_abi = self.supported_abis.first().map(String::as_str).unwrap_or("");
-
         while let Some(pkg_name) = map.next_key::<String>()? {
             let raw: RawFDroidPackage = map.next_value()?;
             scanned += 1;
@@ -677,7 +667,7 @@ fn classify_tv_compat(name: &str, summary: &str, category: &str, features: &[Str
 }
 
 // =============================================================================
-// OBTAINIUM MULTI-FORGE TRACKER (GitHub + GitLab + Codeberg + JSON Importer)
+// OBTAINIUM MULTI-FORGE TRACKER (GitHub + GitLab + Codeberg + Asset Filter)
 // =============================================================================
 
 #[derive(Deserialize)]
@@ -730,7 +720,7 @@ pub fn fetch_multiforge_releases(
 
     let mut apps = Vec::new();
     for repo in repos {
-        on_status(&format!("Obtainium check: {}...", repo.owner_repo));
+        on_status(&format!("Obtainium check: {}...", repo.display_name));
         let spec = repo.owner_repo.trim();
 
         let fetched = if let Some(gitlab_path) = spec.strip_prefix("gitlab:") {
@@ -767,7 +757,6 @@ fn fetch_github_release(
     {
         Ok(r) => serde_json::from_reader(r.into_reader()).ok()?,
         Err(_) => {
-            // Fallback to /releases?per_page=5 for repos that only tag pre-releases (e.g. SmartTube / microG)
             let list_url = format!("https://api.github.com/repos/{owner_repo}/releases?per_page=5");
             let r = agent
                 .get(&list_url)
@@ -779,7 +768,7 @@ fn fetch_github_release(
         }
     };
 
-    let asset = pick_best_release_asset(&release.assets, supported_abis)?;
+    let asset = pick_best_release_asset(&release.assets, supported_abis, &repo.asset_filter)?;
     let owner = owner_repo.split('/').next().unwrap_or("github");
     let notes = release
         .body
@@ -861,7 +850,7 @@ fn fetch_gitlab_release(
         })
         .collect();
 
-    let asset = pick_best_release_asset(&assets, supported_abis)?;
+    let asset = pick_best_release_asset(&assets, supported_abis, &repo.asset_filter)?;
     Some(StoreAppDto {
         package_name: repo.package_name.clone(),
         name: repo.display_name.clone(),
@@ -900,7 +889,7 @@ fn fetch_gitea_release(
     let resp = agent.get(&url).call().ok()?;
     let releases: Vec<GitHubRelease> = serde_json::from_reader(resp.into_reader()).ok()?;
     let rel = releases.into_iter().next()?;
-    let asset = pick_best_release_asset(&rel.assets, supported_abis)?;
+    let asset = pick_best_release_asset(&rel.assets, supported_abis, &repo.asset_filter)?;
     Some(StoreAppDto {
         package_name: repo.package_name.clone(),
         name: repo.display_name.clone(),
@@ -927,8 +916,6 @@ fn fetch_gitea_release(
     })
 }
 
-/// Parses an Obtainium export JSON (`{"apps": [{"id": "...", "url": "...", "name": "..."}]}`
-/// or a top-level array of app objects) into TrackedRepoInput entries.
 pub fn parse_obtainium_export_json(raw_json: &str) -> Result<Vec<TrackedRepoInput>, String> {
     let val: serde_json::Value =
         serde_json::from_str(raw_json).map_err(|e| format!("Invalid Obtainium JSON: {e}"))?;
@@ -973,6 +960,7 @@ pub fn parse_obtainium_export_json(raw_json: &str) -> Result<Vec<TrackedRepoInpu
             display_name: name,
             category: "Obtainium".to_string(),
             compat_tier: "TV_COMPATIBLE".to_string(),
+            asset_filter: String::new(),
         });
     }
     Ok(out)
@@ -1001,7 +989,12 @@ pub fn normalize_forge_url(raw: &str) -> String {
     String::new()
 }
 
-fn pick_best_release_asset<'a>(assets: &'a [ReleaseAsset], supported_abis: &[String]) -> Option<&'a ReleaseAsset> {
+fn pick_best_release_asset<'a>(
+    assets: &'a [ReleaseAsset],
+    supported_abis: &[String],
+    asset_filter: &str,
+) -> Option<&'a ReleaseAsset> {
+    let filter_lower = asset_filter.trim().to_ascii_lowercase();
     assets
         .iter()
         .filter_map(|a| {
@@ -1013,13 +1006,16 @@ fn pick_best_release_asset<'a>(assets: &'a [ReleaseAsset], supported_abis: &[Str
             if !is_pkg || lower.contains("debug") || lower.contains("wear") {
                 return None;
             }
+            if !filter_lower.is_empty() && !lower.contains(&filter_lower) {
+                return None;
+            }
             let rank = abi_rank(&lower, supported_abis);
             if rank >= 99 {
                 return None;
             }
             let mut score = rank * 10;
             if lower.ends_with(".apk") {
-                score -= 3; // Prefer direct single APK over split archive when both exist
+                score -= 3;
             }
             if lower.contains("tv") || lower.contains("leanback") {
                 score -= 8;

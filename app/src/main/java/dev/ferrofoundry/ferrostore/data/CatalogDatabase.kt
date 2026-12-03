@@ -44,11 +44,13 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         db.execSQL(
             """
             CREATE TABLE github_repos (
-                owner_repo TEXT PRIMARY KEY,
+                id TEXT PRIMARY KEY,
+                owner_repo TEXT NOT NULL,
                 package_name TEXT NOT NULL,
                 display_name TEXT NOT NULL,
                 category TEXT NOT NULL,
                 compat_tier TEXT NOT NULL,
+                asset_filter TEXT NOT NULL DEFAULT '',
                 enabled INTEGER NOT NULL DEFAULT 1
             )
             """.trimIndent()
@@ -95,26 +97,30 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         }
 
         val defaultObtainium = listOf(
-            TrackedGitHubRepo("yuliskov/SmartTube", "com.teamsmart.videomanager.tv", "SmartTube", "Media & Streaming", TvCompatTier.TV_NATIVE),
-            TrackedGitHubRepo("jellyfin/jellyfin-androidtv", "org.jellyfin.androidtv", "Jellyfin for Android TV", "Media & Streaming", TvCompatTier.TV_NATIVE),
-            TrackedGitHubRepo("nova-video-player/aos-AVP", "org.courville.nova", "Nova Video Player", "Media & Streaming", TvCompatTier.TV_NATIVE),
-            TrackedGitHubRepo("truefedex/tv-bro", "com.phlox.tvwebbrowser", "TV Bro Browser", "Internet & TV", TvCompatTier.TV_NATIVE),
-            TrackedGitHubRepo("theothernt/AerialViews", "com.neilturner.aerialviews", "Aerial Views", "TV Utilities", TvCompatTier.TV_NATIVE),
-            TrackedGitHubRepo("localsend/localsend", "org.localsend.localsend_app", "LocalSend", "Tools & Transfer", TvCompatTier.TV_COMPATIBLE),
-            TrackedGitHubRepo("ImranR98/Obtainium", "dev.imranr.obtainium", "Obtainium", "App Stores & Ecosystem", TvCompatTier.TV_COMPATIBLE),
-            TrackedGitHubRepo("whyorean/AuroraStore", "com.aurora.store", "Aurora Store", "App Stores & Ecosystem", TvCompatTier.TV_COMPATIBLE),
-            TrackedGitHubRepo("microg/GmsCore", "com.google.android.gms", "microG Services Core", "App Stores & Ecosystem", TvCompatTier.TV_COMPATIBLE)
+            TrackedGitHubRepo("smarttube", "yuliskov/SmartTube", "com.teamsmart.videomanager.tv", "SmartTube", "Media & Streaming", TvCompatTier.TV_NATIVE),
+            TrackedGitHubRepo("jellyfin-tv", "jellyfin/jellyfin-androidtv", "org.jellyfin.androidtv", "Jellyfin for Android TV", "Media & Streaming", TvCompatTier.TV_NATIVE),
+            TrackedGitHubRepo("nova-player", "nova-video-player/aos-AVP", "org.courville.nova", "Nova Video Player", "Media & Streaming", TvCompatTier.TV_NATIVE),
+            TrackedGitHubRepo("tv-bro", "truefedex/tv-bro", "com.phlox.tvwebbrowser", "TV Bro Browser", "Internet & TV", TvCompatTier.TV_NATIVE),
+            TrackedGitHubRepo("aerial-views", "theothernt/AerialViews", "com.neilturner.aerialviews", "Aerial Views", "TV Utilities", TvCompatTier.TV_NATIVE),
+            TrackedGitHubRepo("localsend", "localsend/localsend", "org.localsend.localsend_app", "LocalSend", "Tools & Transfer", TvCompatTier.TV_COMPATIBLE),
+            TrackedGitHubRepo("obtainium", "ImranR98/Obtainium", "dev.imranr.obtainium", "Obtainium", "App Stores & Ecosystem", TvCompatTier.TV_COMPATIBLE),
+            TrackedGitHubRepo("aurora-store", "whyorean/AuroraStore", "com.aurora.store", "Aurora Store", "App Stores & Ecosystem", TvCompatTier.TV_COMPATIBLE),
+            // Exact asset filters so GmsCore installs the ~35MB core and Companion installs the 4MB vending helper
+            TrackedGitHubRepo("microg-gmscore", "microg/GmsCore", "com.google.android.gms", "microG Services Core", "App Stores & Ecosystem", TvCompatTier.TV_COMPATIBLE, "com.google.android.gms"),
+            TrackedGitHubRepo("microg-companion", "microg/GmsCore", "com.android.vending", "microG Companion (FakeStore)", "App Stores & Ecosystem", TvCompatTier.TV_COMPATIBLE, "com.android.vending")
         )
         for (gh in defaultObtainium) {
             db.insertWithOnConflict(
                 "github_repos",
                 null,
                 ContentValues().apply {
+                    put("id", gh.id)
                     put("owner_repo", gh.ownerRepo)
                     put("package_name", gh.packageName)
                     put("display_name", gh.displayName)
                     put("category", gh.category)
                     put("compat_tier", gh.compatTier.name)
+                    put("asset_filter", gh.assetFilter)
                     put("enabled", 1)
                 },
                 SQLiteDatabase.CONFLICT_IGNORE
@@ -253,12 +259,14 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         readableDatabase.query("github_repos", null, null, null, null, null, "display_name ASC").use { c ->
             while (c.moveToNext()) {
                 result += TrackedGitHubRepo(
-                    ownerRepo = c.getString(0),
-                    packageName = c.getString(1),
-                    displayName = c.getString(2),
-                    category = c.getString(3),
-                    compatTier = runCatching { TvCompatTier.valueOf(c.getString(4)) }.getOrDefault(TvCompatTier.TV_COMPATIBLE),
-                    enabled = c.getInt(5) == 1
+                    id = c.getString(0),
+                    ownerRepo = c.getString(1),
+                    packageName = c.getString(2),
+                    displayName = c.getString(3),
+                    category = c.getString(4),
+                    compatTier = runCatching { TvCompatTier.valueOf(c.getString(5)) }.getOrDefault(TvCompatTier.TV_COMPATIBLE),
+                    assetFilter = c.getString(6),
+                    enabled = c.getInt(7) == 1
                 )
             }
         }
@@ -269,21 +277,25 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         ownerRepo: String,
         displayName: String = "",
         packageName: String = "",
-        category: String = "Obtainium"
+        category: String = "Obtainium",
+        assetFilter: String = ""
     ) {
         val clean = normalizeRepoSpec(ownerRepo)
         if (clean.isEmpty()) return
         val pkg = packageName.ifBlank { "obt.${clean.replace('/', '.').replace(':', '.').lowercase()}" }
         val label = displayName.ifBlank { clean.substringAfterLast('/') }
+        val id = "${clean}_${assetFilter}".lowercase()
         writableDatabase.insertWithOnConflict(
             "github_repos",
             null,
             ContentValues().apply {
+                put("id", id)
                 put("owner_repo", clean)
                 put("package_name", pkg)
                 put("display_name", label)
                 put("category", category)
                 put("compat_tier", TvCompatTier.TV_COMPATIBLE.name)
+                put("asset_filter", assetFilter)
                 put("enabled", 1)
             },
             SQLiteDatabase.CONFLICT_REPLACE
@@ -301,15 +313,16 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 ownerRepo = ownerRepo,
                 displayName = o.optString("displayName"),
                 packageName = o.optString("packageName"),
-                category = o.optString("category", "Obtainium")
+                category = o.optString("category", "Obtainium"),
+                assetFilter = o.optString("assetFilter", "")
             )
             count++
         }
         return count
     }
 
-    fun removeGitHubRepo(ownerRepo: String) {
-        writableDatabase.delete("github_repos", "owner_repo = ?", arrayOf(ownerRepo))
+    fun removeGitHubRepo(id: String) {
+        writableDatabase.delete("github_repos", "id = ?", arrayOf(id))
     }
 
     fun getFDroidRepos(): List<FDroidRepoConfig> {
@@ -366,6 +379,6 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
     companion object {
         private const val DB_NAME = "ferrostore_catalog.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }

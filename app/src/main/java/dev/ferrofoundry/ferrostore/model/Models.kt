@@ -84,11 +84,13 @@ data class InstalledAppInfo(
 )
 
 data class TrackedGitHubRepo(
+    val id: String,
     val ownerRepo: String,
     val packageName: String,
     val displayName: String,
     val category: String,
     val compatTier: TvCompatTier,
+    val assetFilter: String = "",
     val enabled: Boolean = true
 ) {
     fun toJsonObject(): JSONObject = JSONObject().apply {
@@ -97,6 +99,7 @@ data class TrackedGitHubRepo(
         put("displayName", displayName)
         put("category", category)
         put("compatTier", compatTier.name)
+        put("assetFilter", assetFilter)
     }
 }
 
