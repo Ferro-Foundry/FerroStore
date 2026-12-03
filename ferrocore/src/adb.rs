@@ -64,7 +64,13 @@ impl AdbKeyPair {
     pub fn adb_public_key_payload(&self, user_host: &str) -> Vec<u8> {
         let pub_key = RsaPublicKey::from(&self.private_key);
         let n = pub_key.n();
-        let e_u32 = pub_key.e().to_u32_digits().first().copied().unwrap_or(65537);
+        let e_le = pub_key.e().to_bytes_le();
+        let e_u32 = u32::from_le_bytes([
+            e_le.first().copied().unwrap_or(1),
+            e_le.get(1).copied().unwrap_or(0),
+            e_le.get(2).copied().unwrap_or(0),
+            e_le.get(3).copied().unwrap_or(0),
+        ]);
 
         let n_le = n.to_bytes_le();
         let n0 = u32::from_le_bytes([
