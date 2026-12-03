@@ -136,16 +136,13 @@ jobs:
 
       - name: Cross-Compile libferrocore.so (arm64-v8a + armeabi-v7a)
         working-directory: ferrocore
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME || env.ANDROID_NDK_ROOT }}
         run: |
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-$ANDROID_NDK_HOME}}"
+          if [ -z "$ANDROID_NDK_HOME" ]; then
+            export ANDROID_NDK_HOME="$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -n 1)"
+          fi
           echo "Using Android NDK: $ANDROID_NDK_HOME"
-          cargo ndk \
-            -t arm64-v8a \
-            -t armeabi-v7a \
-            --platform 28 \
-            -o ../app/src/main/jniLibs \
-            build --release
+          cargo ndk -t arm64-v8a -t armeabi-v7a --platform 28 -o ../app/src/main/jniLibs build --release
           ls -lh ../app/src/main/jniLibs/arm64-v8a/libferrocore.so
           ls -lh ../app/src/main/jniLibs/armeabi-v7a/libferrocore.so
 
@@ -383,7 +380,7 @@ edition = "2021"
 
 [lib]
 name = "ferrocore"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 jni = "0.21"
@@ -557,7 +554,7 @@ impl LoopbackAdbClient {
             device_banner: String::new(),
         };
 
-        client.write_packet(CMD_CNXN, A_VERSION, 256 * 1024, b"host::\0")?;
+        client.write_packet(CMD_CNXN, A_VERSION, 256 * 1024, b"host::\\0")?;
 
         let mut sent_sig = false;
         let mut sent_pub = false;
@@ -568,7 +565,7 @@ impl LoopbackAdbClient {
                 CMD_CNXN => {
                     client.max_data = (pkt.arg1 as usize).clamp(4096, 256 * 1024);
                     client.device_banner = String::from_utf8_lossy(&pkt.payload)
-                        .trim_end_matches('\0')
+                        .trim_end_matches('\\0')
                         .to_string();
                     let _ = client.stream.set_read_timeout(Some(Duration::from_secs(45)));
                     let _ = client.stream.set_write_timeout(Some(Duration::from_secs(45)));
@@ -1868,7 +1865,7 @@ use std::path::Path;
 
 fn jstr_to_string(env: &mut JNIEnv, s: &JString) -> Result<String, String> {
     env.get_string(s)
-        .map(|js| js.to_string_lossy().into_owned())
+        .map(Into::into)
         .map_err(|e| format!("JNI get_string failed: {e}"))
 }
 
@@ -1883,17 +1880,18 @@ fn emit_progress(env: &mut JNIEnv, callback: &JObject, msg: &str, current: i64, 
         return;
     }
     if let Ok(jmsg) = env.new_string(msg) {
+        let obj = JObject::from(jmsg);
         let _ = env.call_method(
             callback,
             "onProgress",
             "(Ljava/lang/String;JJ)V",
             &[
-                JValue::Object(&jmsg),
+                JValue::Object(&obj),
                 JValue::Long(current),
                 JValue::Long(total),
             ],
         );
-        let _ = env.delete_local_ref(jmsg);
+        let _ = env.delete_local_ref(obj);
     }
 }
 
@@ -3910,7 +3908,7 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
         logScroll.addView(TextView(this).apply {
-            text = diagLogs.joinToString("\n")
+            text = diagLogs.joinToString("\\n")
             textSize = 12.5f
             typeface = Typeface.MONOSPACE
             setTextColor(FerroPalette.TEXT)
