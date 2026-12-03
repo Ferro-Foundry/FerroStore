@@ -648,8 +648,7 @@ class MainActivity : Activity() {
             append("  •  GSF ID: ").append(mg.gsfIdHex.ifBlank { "none" })
             append("  •  Accounts: ").append(mg.googleAccounts.joinToString().ifBlank { "none" })
             if (prefs.playAuthEmail.isNotBlank()) {
-                append("
-Active Session: ${prefs.playAuthEmail} [${prefs.playAuthMode}]")
+                append("\nActive Session: ${prefs.playAuthEmail} [${prefs.playAuthMode}]")
             }
         }
         playBox.addView(TextView(this).apply {
@@ -749,7 +748,7 @@ Active Session: ${prefs.playAuthEmail} [${prefs.playAuthMode}]")
                 renderActiveView()
             }
         })
-        val obtJsonInput = makeTvEditText(this, "Paste Obtainium export JSON ({"apps": [...]}) to bulk import")
+        val obtJsonInput = makeTvEditText(this, "Paste Obtainium export JSON ({apps: [...]}) to bulk import")
         obtBox.addView(buildInputActionRow(obtJsonInput, "Import Obtainium JSON") {
             val raw = obtJsonInput.text.toString().trim()
             if (raw.startsWith("{") || raw.startsWith("[")) {
