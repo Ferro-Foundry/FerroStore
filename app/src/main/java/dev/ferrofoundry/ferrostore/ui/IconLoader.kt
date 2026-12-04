@@ -27,7 +27,7 @@ class IconLoader(context: Context) {
 
     private val density = context.resources.displayMetrics.density
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val pool = Executors.newFixedThreadPool(4)
+    private val pool = Executors.newFixedThreadPool(3)
     private val resolvedRepoUrls = ConcurrentHashMap<String, String>()
 
     private val cache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
@@ -49,7 +49,12 @@ class IconLoader(context: Context) {
         repoName: String,
         target: ImageView
     ) {
-        val directUrl = url.trim().takeIf { it.startsWith("http") }.orEmpty()
+        val trimmedUrl = url.trim()
+        val directUrl = when {
+            trimmedUrl.startsWith("//") -> "https:$trimmedUrl"
+            trimmedUrl.startsWith("http") -> trimmedUrl
+            else -> ""
+        }
         val cleanRepo = normalizeGitHubRepo(repoName)
         val cacheKey = when {
             directUrl.isNotEmpty() -> directUrl
@@ -71,6 +76,7 @@ class IconLoader(context: Context) {
         }
 
         pool.execute {
+            if (target.tag != cacheKey) return@execute
             val bmp = if (directUrl.isNotEmpty()) {
                 downloadBitmap(directUrl) ?: resolveGitHubRepoIcon(cleanRepo)
             } else {
@@ -192,7 +198,18 @@ class IconLoader(context: Context) {
                 setRequestProperty("User-Agent", "FerroStoreTV/0.7")
             }
             if (conn.responseCode !in 200..299) return null
-            val bytes = conn.inputStream.use { it.readBytes() }
+            val bytes = conn.inputStream.use { stream ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (total < 2 * 1024 * 1024) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    total += n
+                }
+                out.toByteArray()
+            }
             if (bytes.isEmpty()) return null
 
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

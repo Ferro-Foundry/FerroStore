@@ -1,6 +1,7 @@
 use crate::adb::{AdbKeyPair, LoopbackAdbClient};
-use crate::catalog::{api_agent, StoreAppDto};
+use crate::catalog::{api_agent, clean_app_description, StoreAppDto};
 use serde::Serialize;
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -21,7 +22,8 @@ fn build_aurora_device_properties(model: &str, sdk_int: i32, supported_abis: &[S
     } else {
         supported_abis.join(",")
     };
-    let release = match sdk_int {
+    let effective_sdk = sdk_int.max(33);
+    let release = match effective_sdk {
         28 => "9",
         29 => "10",
         30 => "11",
@@ -30,35 +32,36 @@ fn build_aurora_device_properties(model: &str, sdk_int: i32, supported_abis: &[S
         33 => "13",
         34 => "14",
         35 => "15",
-        _ => "11",
+        _ => "14",
     };
 
     serde_json::json!({
-        "UserReadableName": format!("Android TV ({model})"),
-        "Build.HARDWARE": "amlogic",
-        "Build.RADIO": "unknown",
-        "Build.BOOTLOADER": "unknown",
+        "UserReadableName": format!("FerroStore ({model})"),
+        "Build.HARDWARE": "lynx",
+        "Build.RADIO": "g5123b-122866-230824-B-10700208",
+        "Build.BOOTLOADER": "lynx-1.2-10523285",
         "Build.BRAND": "google",
-        "Build.DEVICE": "sabrina",
-        "Build.MODEL": "Chromecast",
+        "Build.DEVICE": "lynx",
+        "Build.MODEL": "Pixel 7a",
         "Build.MANUFACTURER": "Google",
-        "Build.PRODUCT": "sabrina_prod",
-        "Build.ID": "STTE.220920.016.H1",
+        "Build.PRODUCT": "lynx",
+        "Build.ID": "UP1A.231005.007",
         "Build.TAGS": "release-keys",
         "Build.TYPE": "user",
-        "Build.FINGERPRINT": format!("google/sabrina_prod/sabrina:{release}/STTE.220920.016.H1/9214957:user/release-keys"),
-        "Build.DISPLAY": format!("STTE.220920.016.H1 release-keys"),
+        "Build.FINGERPRINT": format!("google/lynx/lynx:{release}/UP1A.231005.007/10754064:user/release-keys"),
+        "Build.DISPLAY": "UP1A.231005.007 release-keys",
         "Build.VERSION.RELEASE": release,
-        "Build.VERSION.SDK_INT": sdk_int.to_string(),
+        "Build.VERSION.SDK_INT": effective_sdk.to_string(),
         "GSF.version": "240812037",
         "Vending.version": "84022636",
         "Vending.versionString": "40.2.26-31 [0] [PR] 616849621",
-        "Screen.Density": "320",
-        "Screen.Width": "1920",
-        "Screen.Height": "1080",
+        "Screen.Density": "420",
+        "Screen.Width": "1080",
+        "Screen.Height": "2400",
+        "Screen.Layout": "2",
         "Platforms": platforms,
         "SharedLibraries": "android.test.base,org.apache.http.legacy,com.google.android.gms",
-        "Features": "android.software.leanback,android.hardware.type.television,android.hardware.wifi,android.hardware.faketouch,android.hardware.bluetooth",
+        "Features": "android.hardware.touchscreen,android.hardware.touchscreen.multitouch,android.hardware.wifi,android.hardware.bluetooth,android.hardware.camera,android.hardware.camera.autofocus,android.hardware.location,android.hardware.location.network,android.hardware.screen.portrait,android.hardware.screen.landscape,android.software.webview,android.hardware.faketouch",
         "Locales": "en_US,en_IN",
         "GL.Version": "196610",
         "GL.Extensions": "GL_OES_EGL_image,GL_OES_compressed_ETC1_RGB8_texture,GL_OES_depth24",
@@ -230,21 +233,95 @@ fn apply_fdfe_headers(
     auth_token: &str,
     gsf_id: &str,
     sdk_int: i32,
+    supported_abis: &[String],
 ) -> ureq::Request {
+    let effective_sdk = sdk_int.max(33);
+    let release = match effective_sdk {
+        28 => "9",
+        29 => "10",
+        30 => "11",
+        31 => "12",
+        32 => "12L",
+        33 => "13",
+        34 => "14",
+        35 => "15",
+        _ => "14",
+    };
+    let abis = if supported_abis.is_empty() {
+        "armeabi-v7a;armeabi".to_string()
+    } else {
+        supported_abis.join(";")
+    };
     let ua = format!(
-        "Android-FDFE/1.0 (api={sdk_int}; pack=com.android.vending; sdk={sdk_int}; dev=sabrina; hardware=amlogic; product=sabrina_prod; vcode=84022636; vname=40.2.26-31 [0] [PR] 616849621)"
+        "Android-FDFE/40.2.26-31%20[0]%20[PR]%20616849621 (api=3,versionCode=84022636,sdk={effective_sdk},device=lynx,hardware=lynx,product=lynx,platformVersionRelease={release},model=Pixel%207a,buildId=UP1A.231005.007,isWideScreen=0,supportedAbis={abis})"
     );
     let mut r = req
         .set("Authorization", &format!("Bearer {}", auth_token.trim()))
         .set("X-DFE-Client-Id", "am-android-google")
-        .set("X-DFE-SmallestScreenWidthDp", "540")
+        .set("X-DFE-SmallestScreenWidthDp", "411")
         .set("X-DFE-Filter-Level", "3")
+        .set("X-DFE-Network-Type", "4")
+        .set("X-DFE-Hardware-Accelerated", "true")
         .set("Accept-Language", "en-US")
         .set("User-Agent", &ua);
     if !gsf_id.trim().is_empty() {
         r = r.set("X-DFE-Device-Id", gsf_id.trim());
     }
     r
+}
+
+fn doc_to_store_app(doc: ParsedDoc, abis_label: &str, now_ms: i64) -> StoreAppDto {
+    let hint = format!(
+        "{} {} {}",
+        doc.title.to_ascii_lowercase(),
+        doc.package_name.to_ascii_lowercase(),
+        doc.description.to_ascii_lowercase()
+    );
+    let compat = if hint.contains(" tv") || hint.contains("leanback") || hint.contains("firetv") {
+        "TV_NATIVE"
+    } else {
+        "TV_COMPATIBLE"
+    };
+    let cleaned_desc = clean_app_description(&doc.description);
+    let summary = if doc.creator.is_empty() {
+        "Google Play Store".to_string()
+    } else {
+        format!("By {} • Google Play", doc.creator)
+    };
+    let ver_code = doc.version_code.max(1);
+    let ver_name = if doc.version_string.is_empty() {
+        if doc.version_code > 0 {
+            doc.version_code.to_string()
+        } else {
+            "Latest".to_string()
+        }
+    } else {
+        doc.version_string
+    };
+
+    StoreAppDto {
+        package_name: doc.package_name.clone(),
+        name: doc.title,
+        summary: summary.clone(),
+        description: if cleaned_desc.is_empty() {
+            summary
+        } else {
+            cleaned_desc.chars().take(1800).collect()
+        },
+        category: "Play Store".to_string(),
+        source: "PLAY".to_string(),
+        repo_name: "Google Play".to_string(),
+        version_name: ver_name,
+        version_code: ver_code,
+        download_url: format!("play://{}:{}", doc.package_name, ver_code),
+        sha256: String::new(),
+        size_bytes: doc.install_size,
+        icon_url: doc.icon_url,
+        compat_tier: compat.to_string(),
+        abis: abis_label.to_string(),
+        min_sdk: 21,
+        updated_epoch_ms: now_ms,
+    }
 }
 
 pub fn play_search(
@@ -259,7 +336,13 @@ pub fn play_search(
     }
     let encoded_q = percent_encode(query.trim());
     let url = format!("https://android.clients.google.com/fdfe/search?c=3&q={encoded_q}");
-    let req = apply_fdfe_headers(api_agent().get(&url), auth_token, gsf_id, sdk_int);
+    let req = apply_fdfe_headers(
+        api_agent().get(&url),
+        auth_token,
+        gsf_id,
+        sdk_int,
+        supported_abis,
+    );
     let resp = req
         .call()
         .map_err(|e| format!("Play FDFE search failed: {e}"))?;
@@ -279,65 +362,87 @@ pub fn play_search(
     };
 
     let mut docs = Vec::new();
-    collect_doc_v2(&bytes, 0, &mut docs);
+    collect_doc_v2(&bytes, &mut docs);
 
     let mut out = Vec::new();
     for doc in docs {
-        if doc.package_name.is_empty() || doc.title.is_empty() || doc.version_code <= 0 {
+        if doc.package_name.is_empty() || doc.title.is_empty() {
             continue;
         }
         if out.iter().any(|existing: &StoreAppDto| existing.package_name == doc.package_name) {
             continue;
         }
-        let hint = format!(
-            "{} {} {}",
-            doc.title.to_ascii_lowercase(),
-            doc.package_name.to_ascii_lowercase(),
-            doc.description.to_ascii_lowercase()
-        );
-        let compat = if hint.contains(" tv") || hint.contains("leanback") || hint.contains("firetv") {
-            "TV_NATIVE"
-        } else {
-            "TV_COMPATIBLE"
-        };
-
-        out.push(StoreAppDto {
-            package_name: doc.package_name.clone(),
-            name: doc.title,
-            summary: if doc.creator.is_empty() {
-                "Google Play Store".to_string()
-            } else {
-                format!("By {} • Google Play", doc.creator)
-            },
-            description: if doc.description.is_empty() {
-                "Fetched via Play Store FDFE".to_string()
-            } else {
-                doc.description.chars().take(1200).collect()
-            },
-            category: "Play Store".to_string(),
-            source: "PLAY".to_string(),
-            repo_name: "Google Play".to_string(),
-            version_name: if doc.version_string.is_empty() {
-                doc.version_code.to_string()
-            } else {
-                doc.version_string
-            },
-            version_code: doc.version_code,
-            download_url: format!("play://{}:{}", doc.package_name, doc.version_code),
-            sha256: String::new(),
-            size_bytes: doc.install_size,
-            icon_url: doc.icon_url,
-            compat_tier: compat.to_string(),
-            abis: abis_label.clone(),
-            min_sdk: 21,
-            updated_epoch_ms: now_ms,
-        });
+        out.push(doc_to_store_app(doc, &abis_label, now_ms));
         if out.len() >= 40 {
             break;
         }
     }
 
     Ok(out)
+}
+
+fn fetch_play_doc_details(
+    agent: &ureq::Agent,
+    auth_token: &str,
+    gsf_id: &str,
+    package_name: &str,
+    sdk_int: i32,
+    supported_abis: &[String],
+) -> Result<ParsedDoc, String> {
+    let url = format!(
+        "https://android.clients.google.com/fdfe/details?doc={}",
+        percent_encode(package_name)
+    );
+    let resp = apply_fdfe_headers(
+        agent.get(&url),
+        auth_token,
+        gsf_id,
+        sdk_int,
+        supported_abis,
+    )
+    .call()
+    .map_err(|e| format!("Play details failed: {e}"))?;
+
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes)
+        .map_err(|e| format!("Play details read failed: {e}"))?;
+
+    let mut docs = Vec::new();
+    collect_doc_v2(&bytes, &mut docs);
+    docs.into_iter()
+        .find(|d| d.package_name == package_name)
+        .ok_or_else(|| format!("No Play details found for {package_name}"))
+}
+
+pub fn play_fetch_details(
+    auth_token: &str,
+    gsf_id: &str,
+    package_name: &str,
+    sdk_int: i32,
+    supported_abis: &[String],
+) -> Result<StoreAppDto, String> {
+    if auth_token.trim().is_empty() {
+        return Err("No Play session active".to_string());
+    }
+    let agent = api_agent();
+    let doc = fetch_play_doc_details(
+        &agent,
+        auth_token,
+        gsf_id,
+        package_name,
+        sdk_int,
+        supported_abis,
+    )?;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let abis_label = if supported_abis.is_empty() {
+        "universal".to_string()
+    } else {
+        supported_abis.join(", ")
+    };
+    Ok(doc_to_store_app(doc, &abis_label, now_ms))
 }
 
 pub fn play_download_and_install(
@@ -359,42 +464,89 @@ pub fn play_download_and_install(
     let key_pair = AdbKeyPair::load_or_create(key_dir)?;
     let agent = api_agent();
 
-    on_progress("Play FDFE: acquiring delivery token...", 0, 0);
-    let purchase_url = "https://android.clients.google.com/fdfe/purchase";
-    let form = format!("ot=1&doc={}&vc={}", percent_encode(package_name), version_code);
-    let p_resp = apply_fdfe_headers(
-        agent
-            .post(purchase_url)
-            .set("Content-Type", "application/x-www-form-urlencoded"),
+    on_progress("Play FDFE: resolving latest version...", 0, 0);
+    let resolved_vc = match fetch_play_doc_details(
+        &agent,
+        auth_token,
+        gsf_id,
+        package_name,
+        sdk_int,
+        supported_abis,
+    ) {
+        Ok(doc) if doc.version_code > 0 => doc.version_code,
+        _ => version_code.max(1),
+    };
+
+    on_progress("Play FDFE: requesting APK delivery...", 0, 0);
+    let mut delivery = DeliveryData::default();
+
+    // 1. Try direct GET /fdfe/delivery first (succeeds for most free apps without /fdfe/purchase)
+    let del_url_direct = format!(
+        "https://android.clients.google.com/fdfe/delivery?ot=1&doc={}&vc={}",
+        percent_encode(package_name),
+        resolved_vc
+    );
+    if let Ok(d_resp) = apply_fdfe_headers(
+        agent.get(&del_url_direct),
         auth_token,
         gsf_id,
         sdk_int,
+        supported_abis,
     )
-    .send_string(&form)
-    .map_err(|e| format!("Play purchase failed: {e}"))?;
-
-    let mut p_bytes = Vec::new();
-    std::io::Read::read_to_end(&mut p_resp.into_reader(), &mut p_bytes)
-        .map_err(|e| format!("Play purchase read failed: {e}"))?;
-
-    let mut delivery = parse_delivery_data(&p_bytes);
-    if delivery.download_url.is_empty() {
-        let dl_token = extract_download_token(&p_bytes).unwrap_or_default();
-        let mut del_url = format!(
-            "https://android.clients.google.com/fdfe/delivery?ot=1&doc={}&vc={}",
-            percent_encode(package_name),
-            version_code
-        );
-        if !dl_token.is_empty() {
-            del_url.push_str(&format!("&dt={}", percent_encode(&dl_token)));
+    .call()
+    {
+        let mut d_bytes = Vec::new();
+        if std::io::Read::read_to_end(&mut d_resp.into_reader(), &mut d_bytes).is_ok() {
+            delivery = parse_delivery_data(&d_bytes);
         }
-        let d_resp = apply_fdfe_headers(agent.get(&del_url), auth_token, gsf_id, sdk_int)
+    }
+
+    // 2. If direct delivery gave no URL, acquire free license via POST /fdfe/purchase
+    if delivery.download_url.is_empty() {
+        on_progress("Play FDFE: acquiring free license...", 0, 0);
+        let purchase_url = "https://android.clients.google.com/fdfe/purchase";
+        let form = format!(
+            "ot=1&doc={}&vc={}",
+            percent_encode(package_name),
+            resolved_vc
+        );
+        let p_resp = apply_fdfe_headers(
+            agent
+                .post(purchase_url)
+                .set("Content-Type", "application/x-www-form-urlencoded"),
+            auth_token,
+            gsf_id,
+            sdk_int,
+            supported_abis,
+        )
+        .send_string(&form)
+        .map_err(|e| format!("Play purchase failed: {e}"))?;
+
+        let mut p_bytes = Vec::new();
+        std::io::Read::read_to_end(&mut p_resp.into_reader(), &mut p_bytes)
+            .map_err(|e| format!("Play purchase read failed: {e}"))?;
+
+        delivery = parse_delivery_data(&p_bytes);
+        if delivery.download_url.is_empty() {
+            let dl_token = extract_download_token(&p_bytes).unwrap_or_default();
+            let mut del_url = del_url_direct;
+            if !dl_token.is_empty() {
+                del_url.push_str(&format!("&dt={}", percent_encode(&dl_token)));
+            }
+            let d_resp = apply_fdfe_headers(
+                agent.get(&del_url),
+                auth_token,
+                gsf_id,
+                sdk_int,
+                supported_abis,
+            )
             .call()
             .map_err(|e| format!("Play delivery failed: {e}"))?;
-        let mut d_bytes = Vec::new();
-        std::io::Read::read_to_end(&mut d_resp.into_reader(), &mut d_bytes)
-            .map_err(|e| format!("Play delivery read failed: {e}"))?;
-        delivery = parse_delivery_data(&d_bytes);
+            let mut d_bytes = Vec::new();
+            std::io::Read::read_to_end(&mut d_resp.into_reader(), &mut d_bytes)
+                .map_err(|e| format!("Play delivery read failed: {e}"))?;
+            delivery = parse_delivery_data(&d_bytes);
+        }
     }
 
     if delivery.download_url.is_empty() {
@@ -496,6 +648,12 @@ fn is_compatible_play_split(split_name: &str, supported_abis: &[String]) -> bool
     let skip_densities = ["config.ldpi", "config.mdpi", "config.xxxhdpi"];
     if skip_densities.iter().any(|d| lower.starts_with(d)) {
         return false;
+    }
+    if let Some(lang) = lower.strip_prefix("config.") {
+        let lang_code = lang.trim_end_matches(".apk");
+        if lang_code.len() == 2 && lang_code != "en" {
+            return false;
+        }
     }
     true
 }
@@ -599,29 +757,40 @@ impl<'a> ProtoCursor<'a> {
     }
 }
 
-fn collect_doc_v2(buf: &[u8], depth: usize, out: &mut Vec<ParsedDoc>) {
-    if depth > 6 || out.len() >= 60 {
-        return;
-    }
-    if let Some(doc) = try_parse_doc_v2(buf) {
-        out.push(doc);
-    }
-    let mut cur = ProtoCursor::new(buf);
-    while let Some((_, wt)) = cur.next_field() {
-        if wt == 2 {
-            if let Some(sub) = cur.read_bytes() {
-                if sub.len() >= 12 {
-                    collect_doc_v2(sub, depth + 1, out);
-                }
-            }
-        } else if !cur.skip_field(wt) {
+fn collect_doc_v2(root: &[u8], out: &mut Vec<ParsedDoc>) {
+    let mut queue: VecDeque<(&[u8], usize)> = VecDeque::new();
+    queue.push_back((root, 0));
+
+    while let Some((buf, depth)) = queue.pop_front() {
+        if out.len() >= 60 {
             break;
+        }
+        if let Some(doc) = try_parse_doc_v2(buf) {
+            if !out.iter().any(|d: &ParsedDoc| d.package_name == doc.package_name) {
+                out.push(doc);
+            }
+        }
+        if depth >= 6 {
+            continue;
+        }
+        let mut cur = ProtoCursor::new(buf);
+        while let Some((_, wt)) = cur.next_field() {
+            if wt == 2 {
+                if let Some(sub) = cur.read_bytes() {
+                    if sub.len() >= 12 {
+                        queue.push_back((sub, depth + 1));
+                    }
+                }
+            } else if !cur.skip_field(wt) {
+                break;
+            }
         }
     }
 }
 
 fn try_parse_doc_v2(buf: &[u8]) -> Option<ParsedDoc> {
     let mut doc = ParsedDoc::default();
+    let mut has_app_details = false;
     let mut cur = ProtoCursor::new(buf);
     while let Some((field, wt)) = cur.next_field() {
         match (field, wt) {
@@ -649,11 +818,26 @@ fn try_parse_doc_v2(buf: &[u8]) -> Option<ParsedDoc> {
                 }
             }
             (13, 2) => {
-                parse_doc_details(cur.read_bytes()?, &mut doc);
+                has_app_details |= parse_doc_details(cur.read_bytes()?, &mut doc);
             }
             (22, 2) => {
                 if let Ok(s) = std::str::from_utf8(cur.read_bytes()?) {
-                    doc.description = strip_html_tags(s);
+                    let cleaned = clean_app_description(s);
+                    if !cleaned.is_empty() {
+                        doc.description = cleaned;
+                    }
+                }
+            }
+            (27, 2) => {
+                if doc.description.is_empty() {
+                    if let Ok(s) = std::str::from_utf8(cur.read_bytes()?) {
+                        let cleaned = clean_app_description(s);
+                        if !cleaned.is_empty() {
+                            doc.description = cleaned;
+                        }
+                    }
+                } else {
+                    let _ = cur.read_bytes();
                 }
             }
             _ => {
@@ -663,10 +847,24 @@ fn try_parse_doc_v2(buf: &[u8]) -> Option<ParsedDoc> {
             }
         }
     }
-    if !doc.package_name.is_empty() && !doc.title.is_empty() && doc.version_code > 0 {
+    if !doc.package_name.is_empty()
+        && !doc.title.is_empty()
+        && (doc.version_code > 0 || has_app_details)
+    {
         Some(doc)
     } else {
         None
+    }
+}
+
+fn normalize_image_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("//") {
+        format!("https:{trimmed}")
+    } else if trimmed.starts_with("http") {
+        trimmed.to_string()
+    } else {
+        String::new()
     }
 }
 
@@ -677,10 +875,11 @@ fn parse_doc_image(buf: &[u8]) -> Option<(u64, String)> {
     while let Some((f, wt)) = cur.next_field() {
         match (f, wt) {
             (1, 0) => img_type = cur.read_varint()?,
-            (5, 2) => {
+            (5, 2) | (7, 2) => {
                 if let Ok(s) = std::str::from_utf8(cur.read_bytes()?) {
-                    if s.starts_with("http") {
-                        url = s.to_string();
+                    let norm = normalize_image_url(s);
+                    if !norm.is_empty() && (url.is_empty() || f == 5) {
+                        url = norm;
                     }
                 }
             }
@@ -694,17 +893,20 @@ fn parse_doc_image(buf: &[u8]) -> Option<(u64, String)> {
     Some((img_type, url))
 }
 
-fn parse_doc_details(buf: &[u8], doc: &mut ParsedDoc) {
+fn parse_doc_details(buf: &[u8], doc: &mut ParsedDoc) -> bool {
     let mut cur = ProtoCursor::new(buf);
+    let mut found = false;
     while let Some((f, wt)) = cur.next_field() {
         if f == 1 && wt == 2 {
             if let Some(app_buf) = cur.read_bytes() {
                 parse_app_details(app_buf, doc);
+                found = true;
             }
         } else if !cur.skip_field(wt) {
             break;
         }
     }
+    found
 }
 
 fn parse_app_details(buf: &[u8], doc: &mut ParsedDoc) {
@@ -726,6 +928,19 @@ fn parse_app_details(buf: &[u8], doc: &mut ParsedDoc) {
             (9, 0) => {
                 if let Some(sz) = cur.read_varint() {
                     doc.install_size = sz as i64;
+                }
+            }
+            (14, 2) => {
+                if doc.package_name.is_empty() {
+                    if let Some(b) = cur.read_bytes() {
+                        if let Ok(s) = std::str::from_utf8(b) {
+                            if is_valid_pkg_id(s) {
+                                doc.package_name = s.to_string();
+                            }
+                        }
+                    }
+                } else {
+                    let _ = cur.read_bytes();
                 }
             }
             _ => {
@@ -872,23 +1087,6 @@ fn is_valid_pkg_id(s: &str) -> bool {
         && !s.contains(' ')
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn strip_html_tags(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(ch),
-            _ => {}
-        }
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn percent_encode(input: &str) -> String {

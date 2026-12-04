@@ -234,14 +234,16 @@ fn fetch_fdroid_v1_jar(
             .name
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| app.package_name.clone());
-        let summary = app
-            .summary
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| format!("Open-source app from {repo_name}"));
-        let desc = app
-            .description
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| summary.clone());
+        let summary = clean_app_description(
+            &app.summary
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("Open-source app from {repo_name}")),
+        );
+        let desc = clean_app_description(
+            &app.description
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| summary.clone()),
+        );
         let category = app
             .categories
             .into_iter()
@@ -599,16 +601,20 @@ fn convert_fdroid_package(
         .map(LocalizedText::resolve)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| pkg_name.clone());
-    let summary = metadata
-        .summary
-        .map(LocalizedText::resolve)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("Open-source app from {repo_name}"));
-    let description = metadata
-        .description
-        .map(LocalizedText::resolve)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| summary.clone());
+    let summary = clean_app_description(
+        &metadata
+            .summary
+            .map(LocalizedText::resolve)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Open-source app from {repo_name}")),
+    );
+    let description = clean_app_description(
+        &metadata
+            .description
+            .map(LocalizedText::resolve)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| summary.clone()),
+    );
     let category = metadata
         .categories
         .into_iter()
@@ -797,37 +803,48 @@ fn fetch_github_release(
     supported_abis: &[String],
     now_ms: i64,
 ) -> Option<StoreAppDto> {
-    let latest_url = format!("https://api.github.com/repos/{owner_repo}/releases/latest");
-    let release: GitHubRelease = match agent
+    let clean_repo = owner_repo.trim_end_matches(".git").trim_matches('/');
+    let latest_url = format!("https://api.github.com/repos/{clean_repo}/releases/latest");
+    let mut picked: Option<(GitHubRelease, ReleaseAsset)> = None;
+
+    if let Ok(resp) = agent
         .get(&latest_url)
         .set("Accept", "application/vnd.github+json")
         .call()
     {
-        Ok(r) => serde_json::from_reader(r.into_reader()).ok()?,
-        Err(_) => {
-            let list_url = format!("https://api.github.com/repos/{owner_repo}/releases?per_page=5");
-            let r = agent
-                .get(&list_url)
-                .set("Accept", "application/vnd.github+json")
-                .call()
-                .ok()?;
-            let list: Vec<GitHubRelease> = serde_json::from_reader(r.into_reader()).ok()?;
-            list.into_iter().next()?
+        if let Ok(rel) = serde_json::from_reader::<_, GitHubRelease>(resp.into_reader()) {
+            if let Some(asset) = pick_best_release_asset(&rel.assets, supported_abis, &repo.asset_filter).cloned() {
+                picked = Some((rel, asset));
+            }
         }
-    };
+    }
 
-    let asset = pick_best_release_asset(&release.assets, supported_abis, &repo.asset_filter)?;
-    let owner = owner_repo.split('/').next().unwrap_or("");
+    if picked.is_none() {
+        let list_url = format!("https://api.github.com/repos/{clean_repo}/releases?per_page=8");
+        let r = agent
+            .get(&list_url)
+            .set("Accept", "application/vnd.github+json")
+            .call()
+            .ok()?;
+        let list: Vec<GitHubRelease> = serde_json::from_reader(r.into_reader()).ok()?;
+        for rel in list {
+            if let Some(asset) = pick_best_release_asset(&rel.assets, supported_abis, &repo.asset_filter).cloned() {
+                picked = Some((rel, asset));
+                break;
+            }
+        }
+    }
+
+    let (release, asset) = picked?;
+    let owner = clean_repo.split('/').next().unwrap_or("");
     let icon_url = if release.author.author_type.eq_ignore_ascii_case("Organization") && !owner.is_empty() {
         format!("https://github.com/{owner}.png?size=128")
     } else {
         String::new()
     };
-    let notes = release
-        .body
-        .unwrap_or_default()
+    let notes = clean_app_description(&release.body.unwrap_or_default())
         .chars()
-        .take(900)
+        .take(1200)
         .collect::<String>();
 
     Some(StoreAppDto {
@@ -835,7 +852,7 @@ fn fetch_github_release(
         name: repo.display_name.clone(),
         summary: format!("GitHub {} ({})", release.tag_name, asset.name),
         description: if notes.trim().is_empty() {
-            format!("Direct release from github.com/{owner_repo}")
+            format!("Direct release from github.com/{clean_repo}")
         } else {
             notes
         },
@@ -904,16 +921,15 @@ fn fetch_gitlab_release(
         .collect();
 
     let asset = pick_best_release_asset(&assets, supported_abis, &repo.asset_filter)?;
+    let gl_desc = clean_app_description(
+        &rel.description
+            .unwrap_or_else(|| format!("Direct release from gitlab.com/{project_path}")),
+    );
     Some(StoreAppDto {
         package_name: repo.package_name.clone(),
         name: repo.display_name.clone(),
         summary: format!("GitLab {} ({})", rel.tag_name, asset.name),
-        description: rel
-            .description
-            .unwrap_or_else(|| format!("Direct release from gitlab.com/{project_path}"))
-            .chars()
-            .take(900)
-            .collect(),
+        description: gl_desc.chars().take(1200).collect(),
         category: repo.category.clone(),
         source: "OBTAINIUM".to_string(),
         repo_name: repo.owner_repo.clone(),
@@ -943,16 +959,15 @@ fn fetch_gitea_release(
     let releases: Vec<GitHubRelease> = serde_json::from_reader(resp.into_reader()).ok()?;
     let rel = releases.into_iter().next()?;
     let asset = pick_best_release_asset(&rel.assets, supported_abis, &repo.asset_filter)?;
+    let cb_desc = clean_app_description(
+        &rel.body
+            .unwrap_or_else(|| format!("Direct release from {host_base}/{owner_repo}")),
+    );
     Some(StoreAppDto {
         package_name: repo.package_name.clone(),
         name: repo.display_name.clone(),
         summary: format!("Codeberg {} ({})", rel.tag_name, asset.name),
-        description: rel
-            .body
-            .unwrap_or_else(|| format!("Direct release from {host_base}/{owner_repo}"))
-            .chars()
-            .take(900)
-            .collect(),
+        description: cb_desc.chars().take(1200).collect(),
         category: repo.category.clone(),
         source: "OBTAINIUM".to_string(),
         repo_name: repo.owner_repo.clone(),
@@ -1020,20 +1035,26 @@ pub fn parse_obtainium_export_json(raw_json: &str) -> Result<Vec<TrackedRepoInpu
 }
 
 pub fn normalize_forge_url(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
-        let parts: Vec<&str> = rest.split('/').take(2).collect();
-        if parts.len() == 2 {
-            return format!("{}/{}", parts[0], parts[1]);
+    let trimmed = raw.trim().trim_end_matches('/').trim_end_matches(".git");
+    for prefix in ["https://github.com/", "http://github.com/"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let parts: Vec<&str> = rest.split('/').take(2).collect();
+            if parts.len() == 2 {
+                return format!("{}/{}", parts[0], parts[1].trim_end_matches(".git"));
+            }
         }
     }
-    if let Some(rest) = trimmed.strip_prefix("https://gitlab.com/") {
-        return format!("gitlab:{rest}");
+    for prefix in ["https://gitlab.com/", "http://gitlab.com/"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return format!("gitlab:{}", rest.trim_end_matches(".git"));
+        }
     }
-    if let Some(rest) = trimmed.strip_prefix("https://codeberg.org/") {
-        let parts: Vec<&str> = rest.split('/').take(2).collect();
-        if parts.len() == 2 {
-            return format!("codeberg:{}/{}", parts[0], parts[1]);
+    for prefix in ["https://codeberg.org/", "http://codeberg.org/"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let parts: Vec<&str> = rest.split('/').take(2).collect();
+            if parts.len() == 2 {
+                return format!("codeberg:{}/{}", parts[0], parts[1].trim_end_matches(".git"));
+            }
         }
     }
     if trimmed.contains('/') && !trimmed.starts_with("http") {
@@ -1056,7 +1077,7 @@ fn pick_best_release_asset<'a>(
                 || lower.ends_with(".apks")
                 || lower.ends_with(".xapk")
                 || lower.ends_with(".apkm");
-            if !is_pkg || lower.contains("debug") || lower.contains("wear") {
+            if !is_pkg || lower.contains("wear") {
                 return None;
             }
             if !filter_lower.is_empty() && !lower.contains(&filter_lower) {
@@ -1067,6 +1088,9 @@ fn pick_best_release_asset<'a>(
                 return None;
             }
             let mut score = rank * 10;
+            if lower.contains("debug") {
+                score += 30;
+            }
             if lower.ends_with(".apk") {
                 score -= 3;
             }
@@ -1143,4 +1167,164 @@ pub fn sortable_version_code(tag: &str) -> i64 {
         .saturating_add(parts[1].saturating_mul(1_000))
         .saturating_add(parts[2]);
     code.max(1)
+}
+
+/// Converts HTML + Markdown + broken template tokens from F-Droid / GitHub / Play Store
+/// descriptions into clean, readable plain text for TV display.
+pub(crate) fn clean_app_description(raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    let mut s = raw.replace("\r\n", "\n").replace('\r', "\n");
+
+    // Preserve structural line breaks and list items before stripping HTML tags
+    for (pat, rep) in [
+        ("<br>", "\n"),
+        ("<br/>", "\n"),
+        ("<br />", "\n"),
+        ("<BR>", "\n"),
+        ("</p>", "\n\n"),
+        ("</P>", "\n\n"),
+        ("</div>", "\n"),
+        ("</h1>", "\n\n"),
+        ("</h2>", "\n\n"),
+        ("</h3>", "\n\n"),
+        ("</h4>", "\n"),
+        ("</li>", "\n"),
+        ("<li>", "• "),
+        ("<LI>", "• "),
+    ] {
+        s = s.replace(pat, rep);
+    }
+
+    // Strip HTML tags
+    let mut no_tags = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => no_tags.push(ch),
+            _ => {}
+        }
+    }
+
+    // Decode common HTML entities
+    let mut decoded = no_tags
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&ndash;", "–")
+        .replace("&mdash;", "—")
+        .replace("&hellip;", "...");
+
+    // Strip unexpanded placeholder tokens like `${editing}`
+    while let Some(start) = decoded.find("${") {
+        if let Some(rel_end) = decoded[start + 2..].find('}') {
+            let end = start + 2 + rel_end + 1;
+            if end - start <= 40 {
+                decoded.replace_range(start..end, "");
+                continue;
+            }
+        }
+        break;
+    }
+
+    // Strip markdown links `[label](url)` -> `label`
+    decoded = strip_markdown_links(&decoded);
+
+    let mut lines_out: Vec<String> = Vec::new();
+    let mut blank_run = 0usize;
+    for raw_line in decoded.lines() {
+        let mut line = raw_line.trim().to_string();
+        if line.is_empty() {
+            blank_run += 1;
+            if blank_run == 1 && !lines_out.is_empty() {
+                lines_out.push(String::new());
+            }
+            continue;
+        }
+        blank_run = 0;
+
+        // Clean markdown headings `### Heading`
+        if line.starts_with('#') {
+            let trimmed_hashes = line.trim_start_matches('#').trim();
+            if !trimmed_hashes.is_empty() {
+                if !lines_out.is_empty() && !lines_out.last().is_some_and(|l| l.is_empty()) {
+                    lines_out.push(String::new());
+                }
+                line = trimmed_hashes.to_string();
+            }
+        }
+
+        // Convert leading markdown bullets `* item` or `- item` to clean `• item`
+        if let Some(rest) = line.strip_prefix("* ").or_else(|| line.strip_prefix("- ")) {
+            line = format!("• {}", rest.trim());
+        }
+
+        line = line.replace("**", "").replace("__", "").replace('`', "");
+        let collapsed: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !collapsed.is_empty() {
+            lines_out.push(collapsed);
+        }
+    }
+
+    while lines_out.last().is_some_and(|l| l.is_empty()) {
+        lines_out.pop();
+    }
+    lines_out.join("\n")
+}
+
+fn strip_markdown_links(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(close_bracket) = after_open.find("](") {
+            let label = &after_open[..close_bracket];
+            let after_paren = &after_open[close_bracket + 2..];
+            if let Some(close_paren) = after_paren.find(')') {
+                out.push_str(label);
+                rest = &after_paren[close_paren + 1..];
+                continue;
+            }
+        }
+        out.push('[');
+        rest = after_open;
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_clean_app_description_html_and_markdown() {
+        let html = "<h2><b>View and modify</b></h2><p>Fast editor. ${editing}<br/>• Item &amp; more</p>";
+        let cleaned = clean_app_description(html);
+        assert_eq!(cleaned, "View and modify\n\nFast editor.\n• Item & more");
+
+        let md = "### New features\n* **Added** [overlay](https://example.com) engine";
+        let cleaned_md = clean_app_description(md);
+        assert_eq!(cleaned_md, "New features\n• Added overlay engine");
+    }
+
+    #[test]
+    fn test_normalize_forge_url() {
+        assert_eq!(
+            normalize_forge_url("https://github.com/NuvioMedia/NuvioTV.git"),
+            "NuvioMedia/NuvioTV"
+        );
+        assert_eq!(
+            normalize_forge_url("https://github.com/Owner/Launcher/releases"),
+            "Owner/Launcher"
+        );
+    }
 }

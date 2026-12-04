@@ -197,11 +197,28 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         }
     }
 
+    fun countApps(strictTvOnly: Boolean = false): Int {
+        val db = readableDatabase
+        val sql = if (strictTvOnly) {
+            "SELECT COUNT(*) FROM apps WHERE compat_tier IN (?, ?)"
+        } else {
+            "SELECT COUNT(*) FROM apps"
+        }
+        val args = if (strictTvOnly) {
+            arrayOf(TvCompatTier.TV_NATIVE.name, TvCompatTier.TV_COMPATIBLE.name)
+        } else {
+            emptyArray()
+        }
+        db.rawQuery(sql, args).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
     fun queryApps(
         query: String = "",
         sourceFilter: CatalogSource? = null,
         strictTvOnly: Boolean = false,
-        limit: Int = 250
+        limit: Int = 500
     ): List<StoreApp> {
         val db = readableDatabase
         val where = mutableListOf<String>()
@@ -222,6 +239,7 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         }
 
         val whereSql = if (where.isEmpty()) null else where.joinToString(" AND ")
+        val limitSql = if (limit > 0) limit.toString() else null
         val cursor = db.query(
             "apps",
             null,
@@ -229,8 +247,8 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             args.toTypedArray(),
             null,
             null,
-            "CASE compat_tier WHEN 'TV_NATIVE' THEN 0 WHEN 'TV_COMPATIBLE' THEN 1 ELSE 2 END, updated_ms DESC",
-            limit.toString()
+            "CASE WHEN source = 'OBTAINIUM' THEN 0 WHEN compat_tier = 'TV_NATIVE' THEN 1 WHEN compat_tier = 'TV_COMPATIBLE' THEN 2 ELSE 3 END, updated_ms DESC",
+            limitSql
         )
         val result = ArrayList<StoreApp>()
         cursor.use { c ->
@@ -291,9 +309,9 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         packageName: String = "",
         category: String = "Obtainium",
         assetFilter: String = ""
-    ) {
+    ): String {
         val clean = normalizeRepoSpec(ownerRepo)
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) return ""
         val pkg = packageName.ifBlank { "obt.${clean.replace('/', '.').replace(':', '.').lowercase()}" }
         val label = displayName.ifBlank { clean.substringAfterLast('/') }
         val id = "${clean}_${assetFilter}".lowercase()
@@ -312,6 +330,7 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             },
             SQLiteDatabase.CONFLICT_REPLACE
         )
+        return clean
     }
 
     fun importObtainiumJsonArray(parsedJsonArray: String): Int {
@@ -352,9 +371,9 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         return result
     }
 
-    fun addFDroidRepo(name: String, baseUrl: String) {
+    fun addFDroidRepo(name: String, baseUrl: String): Boolean {
         val cleanUrl = baseUrl.trim().trimEnd('/')
-        if (!cleanUrl.startsWith("http")) return
+        if (!cleanUrl.startsWith("http")) return false
         val id = "custom_${cleanUrl.hashCode().toUInt()}"
         writableDatabase.insertWithOnConflict(
             "fdroid_repos",
@@ -367,6 +386,7 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             },
             SQLiteDatabase.CONFLICT_REPLACE
         )
+        return true
     }
 
     fun toggleFDroidRepo(id: String, enabled: Boolean) {
@@ -379,14 +399,23 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
     }
 
     private fun normalizeRepoSpec(raw: String): String {
-        val t = raw.trim().trimEnd('/')
-        return when {
-            t.startsWith("https://github.com/") -> t.removePrefix("https://github.com/").split('/').take(2).joinToString("/")
-            t.startsWith("https://gitlab.com/") -> "gitlab:" + t.removePrefix("https://gitlab.com/")
-            t.startsWith("https://codeberg.org/") -> "codeberg:" + t.removePrefix("https://codeberg.org/").split('/').take(2).joinToString("/")
-            t.contains('/') -> t
-            else -> ""
+        val t = raw.trim().trimEnd('/').removeSuffix(".git")
+        val ghPrefix = listOf("https://github.com/", "http://github.com/").firstOrNull { t.startsWith(it, ignoreCase = true) }
+        if (ghPrefix != null) {
+            val parts = t.substring(ghPrefix.length).split('/').filter { it.isNotBlank() }.take(2)
+            return if (parts.size == 2) "${parts[0]}/${parts[1].removeSuffix(".git")}" else ""
         }
+        val glPrefix = listOf("https://gitlab.com/", "http://gitlab.com/").firstOrNull { t.startsWith(it, ignoreCase = true) }
+        if (glPrefix != null) {
+            val rest = t.substring(glPrefix.length).trim('/').removeSuffix(".git")
+            return if (rest.contains('/')) "gitlab:$rest" else ""
+        }
+        val cbPrefix = listOf("https://codeberg.org/", "http://codeberg.org/").firstOrNull { t.startsWith(it, ignoreCase = true) }
+        if (cbPrefix != null) {
+            val parts = t.substring(cbPrefix.length).split('/').filter { it.isNotBlank() }.take(2)
+            return if (parts.size == 2) "codeberg:${parts[0]}/${parts[1].removeSuffix(".git")}" else ""
+        }
+        return if (t.contains('/') && !t.startsWith("http", ignoreCase = true)) t else ""
     }
 
     companion object {

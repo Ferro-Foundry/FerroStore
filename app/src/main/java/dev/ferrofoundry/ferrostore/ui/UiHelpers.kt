@@ -22,6 +22,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import dev.ferrofoundry.ferrostore.model.InstalledAppInfo
 import dev.ferrofoundry.ferrostore.model.StoreApp
@@ -171,8 +172,9 @@ fun Context.computeThreeColumnCardWidth(): Int {
     val screenW = resources.displayMetrics.widthPixels
     val railW = dp(216)
     val workspaceHorizontalPad = dp(26) * 2
+    val gridPad = dp(6) * 2
     val cardMargins = dp(6) * 6
-    val available = (screenW - railW - workspaceHorizontalPad - cardMargins).coerceAtLeast(dp(540))
+    val available = (screenW - railW - workspaceHorizontalPad - gridPad - cardMargins).coerceAtLeast(dp(520))
     return available / 3
 }
 
@@ -210,7 +212,7 @@ fun makeLiquidGlassDrawable(
     }
 }
 
-fun View.attachTvFocusAnimation(scaleUp: Float = 1.02f, onFocusExtra: ((Boolean) -> Unit)? = null) {
+fun View.attachTvFocusAnimation(scaleUp: Float = 1.015f, onFocusExtra: ((Boolean) -> Unit)? = null) {
     isFocusable = true
     isClickable = true
     setOnFocusChangeListener { v, hasFocus ->
@@ -219,10 +221,9 @@ fun View.attachTvFocusAnimation(scaleUp: Float = 1.02f, onFocusExtra: ((Boolean)
         v.animate()
             .scaleX(scale)
             .scaleY(scale)
-            .translationZ(if (hasFocus) 10f else 0f)
-            .setDuration(110L)
+            .translationZ(if (hasFocus) 8f else 0f)
+            .setDuration(100L)
             .setInterpolator(FOCUS_INTERPOLATOR)
-            .withLayer()
             .start()
         onFocusExtra?.invoke(hasFocus)
     }
@@ -258,7 +259,7 @@ fun makeTvButton(
             focusBorder = 0xAAFFFFFF.toInt(),
             radiusDp = 999
         )
-        attachTvFocusAnimation(1.03f) { focused ->
+        attachTvFocusAnimation(1.02f) { focused ->
             setTextColor(if (focused || primary) Color.WHITE else FerroPalette.TEXT)
         }
         setOnClickListener { onClick() }
@@ -327,10 +328,41 @@ class AppCardAdapter(
     private var items: List<StoreApp> = emptyList()
     private var installedMap: Map<String, InstalledAppInfo> = emptyMap()
 
+    init {
+        setHasStableIds(true)
+    }
+
+    override fun getItemId(position: Int): Long {
+        val app = items[position]
+        return "${app.source.name}:${app.packageName}".hashCode().toLong()
+    }
+
     fun submit(apps: List<StoreApp>, installed: Map<String, InstalledAppInfo>) {
+        val oldItems = items
+        val oldInstalled = installedMap
+        if (oldItems.isEmpty() || apps.isEmpty()) {
+            items = apps
+            installedMap = installed
+            notifyDataSetChanged()
+            return
+        }
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = oldItems.size
+            override fun getNewListSize(): Int = apps.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean {
+                val o = oldItems[oldPos]
+                val n = apps[newPos]
+                return o.source == n.source && o.packageName == n.packageName
+            }
+            override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean {
+                val o = oldItems[oldPos]
+                val n = apps[newPos]
+                return o == n && oldInstalled[o.packageName] == installed[n.packageName]
+            }
+        }, false)
         items = apps
         installedMap = installed
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
     }
 
     override fun getItemCount(): Int = items.size
@@ -338,6 +370,8 @@ class AppCardAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             layoutParams = RecyclerView.LayoutParams(cardWidthPx, context.dp(158)).apply {
                 setMargins(context.dp(6), context.dp(6), context.dp(6), context.dp(6))
             }
@@ -442,7 +476,7 @@ class AppCardAdapter(
         card.addView(summaryView)
         card.addView(footer)
 
-        card.attachTvFocusAnimation(1.02f) { focused ->
+        card.attachTvFocusAnimation(1.015f) { focused ->
             actionPill.visibility = if (focused || actionPill.tag == "SHOW_ALWAYS") View.VISIBLE else View.INVISIBLE
         }
         actionPill.visibility = View.INVISIBLE
@@ -457,7 +491,7 @@ class AppCardAdapter(
 
         holder.titleView.text = app.name
         holder.subView.text = "${app.source.label} v${app.versionName}"
-        holder.summaryView.text = app.summary
+        holder.summaryView.text = app.summary.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
         val sizeStr = formatBytes(app.sizeBytes)
         holder.sizeView.text = if (app.compatTier == TvCompatTier.TOUCH_MOUSE) {
             if (sizeStr.isNotEmpty()) "Tablet/Phone • $sizeStr" else "Tablet/Phone"

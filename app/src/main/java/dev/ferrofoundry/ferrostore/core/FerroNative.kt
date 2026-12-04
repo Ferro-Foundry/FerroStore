@@ -107,6 +107,14 @@ object FerroNative {
         abisCsv: String
     ): String
 
+    external fun nativePlayDetails(
+        authToken: String,
+        gsfId: String,
+        packageName: String,
+        sdkInt: Int,
+        abisCsv: String
+    ): String
+
     external fun nativePlayInstall(
         keyDir: String,
         host: String,

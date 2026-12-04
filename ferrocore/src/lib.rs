@@ -8,7 +8,9 @@ use crate::catalog::{
     fetch_fdroid_repo_streaming, fetch_multiforge_releases, parse_obtainium_export_json,
     TrackedRepoInput,
 };
-use crate::playstore::{acquire_aurora_session, play_download_and_install, play_search};
+use crate::playstore::{
+    acquire_aurora_session, play_download_and_install, play_fetch_details, play_search,
+};
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
@@ -319,6 +321,32 @@ pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeP
         let abis = parse_abis(&jstr_to_string(&mut env, &abis_csv)?);
         let apps = play_search(&token, &gsf, &q, sdk_int, &abis)?;
         serde_json::to_string(&apps).map_err(|e| format!("JSON encode failed: {e}"))
+    })();
+
+    let out = match res {
+        Ok(json) => json,
+        Err(e) => format!("ERR: {e}"),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativePlayDetails<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    auth_token: JString<'local>,
+    gsf_id: JString<'local>,
+    package_name: JString<'local>,
+    sdk_int: jint,
+    abis_csv: JString<'local>,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let token = jstr_to_string(&mut env, &auth_token)?;
+        let gsf = jstr_to_string(&mut env, &gsf_id)?;
+        let pkg = jstr_to_string(&mut env, &package_name)?;
+        let abis = parse_abis(&jstr_to_string(&mut env, &abis_csv)?);
+        let app = play_fetch_details(&token, &gsf, &pkg, sdk_int, &abis)?;
+        serde_json::to_string(&app).map_err(|e| format!("JSON encode failed: {e}"))
     })();
 
     let out = match res {
