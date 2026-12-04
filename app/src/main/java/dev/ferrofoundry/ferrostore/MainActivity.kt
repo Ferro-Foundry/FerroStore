@@ -1229,7 +1229,7 @@ class MainActivity : Activity() {
         val playBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(20).toFloat())
+            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(20).toFloat())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1400,7 +1400,7 @@ class MainActivity : Activity() {
         val obtBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(20).toFloat())
+            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(20).toFloat())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1462,7 +1462,7 @@ class MainActivity : Activity() {
         val fdBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(20).toFloat())
+            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(20).toFloat())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1609,7 +1609,7 @@ class MainActivity : Activity() {
 
         val logScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(18).toFloat())
+            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(18).toFloat())
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
         logScroll.addView(TextView(this).apply {
@@ -1628,7 +1628,7 @@ class MainActivity : Activity() {
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(22).toFloat())
+            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(22).toFloat())
             setPadding(dp(24), dp(22), dp(24), dp(22))
         }
 
@@ -1642,7 +1642,7 @@ class MainActivity : Activity() {
         }
         val icon = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(64), dp(64)).apply { marginEnd = dp(16) }
-            background = makeGlassSurface(0xFF1D2636.toInt(), 0xFF121824.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(16).toFloat())
+            background = makeGlassSurface(0xFF1D2636.toInt(), 0xFF121824.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(16).toFloat())
             scaleType = ImageView.ScaleType.CENTER_CROP
         }
         iconLoader.load(app.iconUrl, app.name, app.packageName, icon)
@@ -1733,7 +1733,7 @@ class MainActivity : Activity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(20).toFloat())
+            background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(20).toFloat())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1770,7 +1770,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(11), dp(14), dp(11))
-            background = makeGlassSurface(0xAA131926.toInt(), 0xAA0E131D.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(14).toFloat())
+            background = makeGlassSurface(0xAA131926.toInt(), 0xAA0E131D.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(14).toFloat())
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT

@@ -86,7 +86,7 @@ class IconLoader(context: Context) {
         val lower = trimmed.lowercase(Locale.US)
         if (lower.startsWith("https://github.com/") || lower.startsWith("http://github.com/")) {
             val path = lower.substringAfter("github.com/").substringBefore('?')
-            if (!path.contains('/') && path.ends_with(".png")) {
+            if (!path.contains('/') && path.endsWith(".png")) {
                 return ""
             }
         }

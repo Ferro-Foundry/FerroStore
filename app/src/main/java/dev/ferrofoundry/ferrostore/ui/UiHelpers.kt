@@ -278,10 +278,10 @@ fun makeTvEditText(context: Context, hintText: String, initial: String = ""): Ed
         setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(10))
         background = makeLiquidGlassDrawable(
             context = context,
-            idleTop = 0xFF141720,
-            idleBottom = 0xFF141720,
-            focusTop = 0xFF1A1E29,
-            focusBottom = 0xFF1A1E29,
+            idleTop = 0xFF141720.toInt(),
+            idleBottom = 0xFF141720.toInt(),
+            focusTop = 0xFF1A1E29.toInt(),
+            focusBottom = 0xFF1A1E29.toInt(),
             idleBorder = FerroPalette.STROKE_SUBTLE,
             focusBorder = FerroPalette.ACCENT,
             radiusDp = 999
