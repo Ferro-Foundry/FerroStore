@@ -1,5 +1,5 @@
 use crate::adb::{AdbKeyPair, LoopbackAdbClient};
-use crate::catalog::http_agent;
+use crate::catalog::download_agent;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Write};
@@ -23,11 +23,9 @@ pub fn download_and_install(
         || url_no_query.ends_with(".xapk")
         || url_no_query.ends_with(".apkm");
 
-    let agent = http_agent();
-    let resp = agent
-        .get(url)
-        .call()
-        .map_err(|e| format!("HTTP download failed: {e}"))?;
+    let agent = download_agent();
+    on_progress("Connecting to APK mirror...", 0, expected_size);
+    let resp = open_download_with_retry(&agent, url)?;
 
     let header_len = resp
         .header("Content-Length")
@@ -202,6 +200,31 @@ fn install_zip_splits(
         let _ = fs::remove_file(p);
     }
     result
+}
+
+fn open_download_with_retry(agent: &ureq::Agent, url: &str) -> Result<ureq::Response, String> {
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(450));
+        }
+        match agent.get(url).call() {
+            Ok(resp) => {
+                let is_html = resp
+                    .header("Content-Type")
+                    .map_or(false, |ct| ct.to_ascii_lowercase().starts_with("text/html"));
+                if is_html {
+                    last_err = format!("Mirror returned HTML error page instead of APK ({url})");
+                    continue;
+                }
+                return Ok(resp);
+            }
+            Err(e) => {
+                last_err = format!("HTTP download failed: {e}");
+            }
+        }
+    }
+    Err(last_err)
 }
 
 fn hex_lower(bytes: &[u8]) -> String {

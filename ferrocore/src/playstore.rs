@@ -1,5 +1,5 @@
 use crate::adb::{AdbKeyPair, LoopbackAdbClient};
-use crate::catalog::{api_agent, clean_app_description, StoreAppDto};
+use crate::catalog::{api_agent, clean_app_description, download_agent, StoreAppDto};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -192,7 +192,7 @@ pub fn exchange_google_token_for_play(
     let resp = api_agent()
         .post("https://android.clients.google.com/auth")
         .set("Content-Type", "application/x-www-form-urlencoded")
-        .set("User-Agent", "GoogleAuth/1.4 (sabrina STTE.220920.016.H1)")
+        .set("User-Agent", "GoogleAuth/1.4 (lynx UP1A.231005.007)")
         .send_string(&form)
         .map_err(|e| format!("Google Auth exchange failed: {e}"))?;
 
@@ -272,16 +272,30 @@ fn apply_fdfe_headers(
 }
 
 fn doc_to_store_app(doc: ParsedDoc, abis_label: &str, now_ms: i64) -> StoreAppDto {
+    let pkg_lower = doc.package_name.to_ascii_lowercase();
     let hint = format!(
         "{} {} {}",
         doc.title.to_ascii_lowercase(),
-        doc.package_name.to_ascii_lowercase(),
+        pkg_lower,
         doc.description.to_ascii_lowercase()
     );
-    let compat = if hint.contains(" tv") || hint.contains("leanback") || hint.contains("firetv") {
+    let compat = if hint.contains("android tv")
+        || hint.contains("google tv")
+        || hint.contains("fire tv")
+        || hint.contains("leanback")
+        || hint.contains("firetv")
+        || pkg_lower.ends_with(".tv")
+    {
         "TV_NATIVE"
-    } else {
+    } else if pkg_lower.starts_with("com.mxtech.videoplayer")
+        || pkg_lower.contains("jellyfin")
+        || pkg_lower.contains("kodi")
+        || pkg_lower.contains("plex")
+        || pkg_lower.contains("videolan")
+    {
         "TV_COMPATIBLE"
+    } else {
+        "TOUCH_MOUSE"
     };
     let cleaned_desc = clean_app_description(&doc.description);
     let summary = if doc.creator.is_empty() {
@@ -578,10 +592,11 @@ pub fn play_download_and_install(
         .unwrap_or(0);
 
     let mut downloaded: Vec<(String, PathBuf, u64)> = Vec::new();
+    let dl_agent = download_agent();
     let res = (|| -> Result<String, String> {
         for (idx, (name, dl_url, expected)) in targets.iter().enumerate() {
             on_progress(&format!("Downloading {name}..."), 0, *expected);
-            let mut req = agent.get(dl_url);
+            let mut req = dl_agent.get(dl_url);
             if !delivery.cookie_header.is_empty() {
                 req = req.set("Cookie", &delivery.cookie_header);
             }
@@ -1008,8 +1023,11 @@ fn scan_delivery_submsg(buf: &[u8], depth: usize, out: &mut DeliveryData) {
             (5, 2) => {
                 if let Some(b) = cur.read_bytes() {
                     if let Some((cname, cval)) = parse_cookie_msg(b) {
-                        if !cname.is_empty() && !cval.is_empty() && out.cookie_header.is_empty() {
-                            out.cookie_header = format!("{cname}={cval}");
+                        if !cname.is_empty() && !cval.is_empty() {
+                            if !out.cookie_header.is_empty() {
+                                out.cookie_header.push_str("; ");
+                            }
+                            out.cookie_header.push_str(&format!("{cname}={cval}"));
                         }
                     }
                     scan_delivery_submsg(b, depth + 1, out);

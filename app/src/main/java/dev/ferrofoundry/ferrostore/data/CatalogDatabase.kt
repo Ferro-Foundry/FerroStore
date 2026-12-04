@@ -380,6 +380,14 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         writableDatabase.delete("github_repos", "id = ?", arrayOf(id))
     }
 
+    fun purgeRemoteSearchCaches() {
+        writableDatabase.delete(
+            "apps",
+            "source IN (?, ?)",
+            arrayOf(CatalogSource.PLAY.name, CatalogSource.APTOIDE.name)
+        )
+    }
+
     fun getFDroidRepos(): List<FDroidRepoConfig> {
         val result = ArrayList<FDroidRepoConfig>()
         readableDatabase.query("fdroid_repos", null, null, null, null, null, "name ASC").use { c ->

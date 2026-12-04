@@ -46,4 +46,8 @@ class StorePreferences(context: Context) {
     var lastFullSyncMs: Long
         get() = prefs.getLong("last_full_sync_ms", 0L)
         set(value) = prefs.edit().putLong("last_full_sync_ms", value).apply()
+
+    var playProfileVersion: Int
+        get() = prefs.getInt("play_profile_version", 1)
+        set(value) = prefs.edit().putInt("play_profile_version", value).apply()
 }

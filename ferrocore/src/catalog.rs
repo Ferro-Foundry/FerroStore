@@ -67,6 +67,15 @@ pub fn api_agent() -> ureq::Agent {
         .build()
 }
 
+pub(crate) fn download_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .resolver(ipv4_first_resolver)
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(90))
+        .user_agent("F-Droid 1.21.0")
+        .build()
+}
+
 fn de_string_or_null<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
@@ -1174,7 +1183,7 @@ pub fn search_aptoide_trusted(query: &str, supported_abis: &[String]) -> Result<
         return Ok(Vec::new());
     }
     let encoded = percent_encode_query(q);
-    let url = format!("https://ws75.aptoide.com/api/7/apps/search?query={encoded}&limit=25&trusted=true");
+    let url = format!("https://ws75.aptoide.com/api/7/apps/search?query={encoded}&limit=40&trusted=true");
     let resp = api_agent()
         .get(&url)
         .set("Accept", "application/json")
@@ -1209,6 +1218,10 @@ pub fn search_aptoide_trusted(query: &str, supported_abis: &[String]) -> Result<
         developer: Option<ApDev>,
         #[serde(default)]
         media: Option<ApMedia>,
+        #[serde(default)]
+        store: Option<ApStore>,
+        #[serde(default)]
+        stats: Option<ApStats>,
     }
     #[derive(Deserialize)]
     struct ApFile {
@@ -1222,6 +1235,8 @@ pub fn search_aptoide_trusted(query: &str, supported_abis: &[String]) -> Result<
         filesize: i64,
         #[serde(default, deserialize_with = "de_string_or_null")]
         path: String,
+        #[serde(default, deserialize_with = "de_string_or_null")]
+        path_alt: String,
         #[serde(default)]
         malware: Option<ApMalware>,
     }
@@ -1240,6 +1255,16 @@ pub fn search_aptoide_trusted(query: &str, supported_abis: &[String]) -> Result<
         #[serde(default, deserialize_with = "de_string_or_null")]
         description: String,
     }
+    #[derive(Deserialize)]
+    struct ApStore {
+        #[serde(default, deserialize_with = "de_string_or_null")]
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct ApStats {
+        #[serde(default, deserialize_with = "de_i64_or_null")]
+        downloads: i64,
+    }
 
     let parsed: ApResp = serde_json::from_reader(resp.into_reader())
         .map_err(|e| format!("Verified catalog JSON error: {e}"))?;
@@ -1254,28 +1279,49 @@ pub fn search_aptoide_trusted(query: &str, supported_abis: &[String]) -> Result<
         supported_abis.join(", ")
     };
 
-    let mut out = Vec::new();
+    let q_is_pkg = q.contains('.');
+    struct RankedCandidate {
+        exact_pkg: bool,
+        official_store: bool,
+        downloads: i64,
+        vercode: i64,
+        norm_title: String,
+        app: StoreAppDto,
+    }
+
+    let mut ranked: Vec<RankedCandidate> = Vec::new();
     for item in list {
         if item.package.is_empty() || item.name.is_empty() {
             continue;
         }
-        if item.obb.as_ref().is_some_and(|v| !v.is_null()) {
+        if item.obb.as_ref().map_or(false, |v| !v.is_null()) {
             continue;
         }
         let Some(file) = item.file else { continue };
-        if !file.path.starts_with("http") {
+        let chosen_url = if file.path.starts_with("http") {
+            file.path
+        } else if file.path_alt.starts_with("http") {
+            file.path_alt
+        } else {
             continue;
-        }
+        };
         let is_trusted = file
             .malware
             .as_ref()
-            .is_some_and(|m| m.rank.eq_ignore_ascii_case("TRUSTED"));
+            .map_or(false, |m| m.rank.eq_ignore_ascii_case("TRUSTED"));
         if !is_trusted {
             continue;
         }
-        if out.iter().any(|e: &StoreAppDto| e.package_name == item.package) {
+
+        let exact_pkg = q_is_pkg && item.package.eq_ignore_ascii_case(q);
+        let downloads = item.stats.as_ref().map_or(0, |s| s.downloads);
+        if !exact_pkg && downloads < 25_000 {
             continue;
         }
+        let official_store = item
+            .store
+            .as_ref()
+            .map_or(false, |s| s.name.eq_ignore_ascii_case("apps"));
 
         let dev_name = item.developer.map(|d| d.name).unwrap_or_default();
         let raw_desc = item.media.map(|m| m.description).unwrap_or_default();
@@ -1286,47 +1332,107 @@ pub fn search_aptoide_trusted(query: &str, supported_abis: &[String]) -> Result<
             format!("By {dev_name} • Verified APK")
         };
 
+        let pkg_lower = item.package.to_ascii_lowercase();
         let hint = format!(
             "{} {} {}",
             item.name.to_ascii_lowercase(),
-            item.package.to_ascii_lowercase(),
+            pkg_lower,
             cleaned_desc.to_ascii_lowercase()
         );
-        let compat_tier = if hint.contains("android tv") || hint.contains("leanback") || hint.contains(" tv ") {
+        let compat_tier = if hint.contains("android tv")
+            || hint.contains("leanback")
+            || hint.contains("fire tv")
+            || hint.contains("google tv")
+            || pkg_lower.ends_with(".tv")
+        {
             "TV_NATIVE"
+        } else if pkg_lower.starts_with("com.mxtech.videoplayer")
+            || pkg_lower.contains("jellyfin")
+            || pkg_lower.contains("kodi")
+            || pkg_lower.contains("plex")
+            || pkg_lower.contains("videolan")
+        {
+            "TV_COMPATIBLE"
         } else {
             "TOUCH_MOUSE"
         };
 
-        out.push(StoreAppDto {
-            package_name: item.package,
-            name: item.name,
-            summary: summary.clone(),
-            description: if cleaned_desc.is_empty() {
-                summary
-            } else {
-                cleaned_desc.chars().take(1800).collect()
+        let norm_title = normalize_search_title(&item.name);
+        ranked.push(RankedCandidate {
+            exact_pkg,
+            official_store,
+            downloads,
+            vercode: file.vercode.max(1),
+            norm_title,
+            app: StoreAppDto {
+                package_name: item.package,
+                name: item.name,
+                summary: summary.clone(),
+                description: if cleaned_desc.is_empty() {
+                    summary
+                } else {
+                    cleaned_desc.chars().take(1800).collect()
+                },
+                category: "Verified Store".to_string(),
+                source: "APTOIDE".to_string(),
+                repo_name: "Aptoide Trusted".to_string(),
+                version_name: if file.vername.is_empty() {
+                    file.vercode.max(1).to_string()
+                } else {
+                    file.vername
+                },
+                version_code: file.vercode.max(1),
+                download_url: chosen_url,
+                sha256: file.sha256,
+                size_bytes: if file.filesize > 0 { file.filesize } else { item.size },
+                icon_url: item.icon,
+                compat_tier: compat_tier.to_string(),
+                abis: abis_label.clone(),
+                min_sdk: 21,
+                updated_epoch_ms: now_ms,
             },
-            category: "Verified Store".to_string(),
-            source: "APTOIDE".to_string(),
-            repo_name: "Aptoide Trusted".to_string(),
-            version_name: if file.vername.is_empty() {
-                file.vercode.max(1).to_string()
-            } else {
-                file.vername
-            },
-            version_code: file.vercode.max(1),
-            download_url: file.path,
-            sha256: file.sha256,
-            size_bytes: if file.filesize > 0 { file.filesize } else { item.size },
-            icon_url: item.icon,
-            compat_tier: compat_tier.to_string(),
-            abis: abis_label.clone(),
-            min_sdk: 21,
-            updated_epoch_ms: now_ms,
         });
     }
+
+    ranked.sort_by(|a, b| {
+        b.exact_pkg
+            .cmp(&a.exact_pkg)
+            .then_with(|| b.official_store.cmp(&a.official_store))
+            .then_with(|| b.downloads.cmp(&a.downloads))
+            .then_with(|| b.vercode.cmp(&a.vercode))
+    });
+
+    let mut out: Vec<StoreAppDto> = Vec::new();
+    let mut seen_titles: Vec<String> = Vec::new();
+    for cand in ranked {
+        if out.iter().any(|e| e.package_name == cand.app.package_name) {
+            continue;
+        }
+        if !q_is_pkg
+            && !cand.norm_title.is_empty()
+            && seen_titles.iter().any(|t| t == &cand.norm_title)
+        {
+            continue;
+        }
+        seen_titles.push(cand.norm_title);
+        out.push(cand.app);
+    }
     Ok(out)
+}
+
+fn normalize_search_title(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = true;
+    for ch in input.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_string()
 }
 
 fn percent_encode_query(input: &str) -> String {
@@ -1428,7 +1534,7 @@ pub(crate) fn clean_app_description(raw: &str) -> String {
         if line.starts_with('#') {
             let trimmed_hashes = line.trim_start_matches('#').trim();
             if !trimmed_hashes.is_empty() {
-                if !lines_out.is_empty() && !lines_out.last().is_some_and(|l| l.is_empty()) {
+                if !lines_out.is_empty() && !lines_out.last().map_or(false, |l| l.is_empty()) {
                     lines_out.push(String::new());
                 }
                 line = trimmed_hashes.to_string();
@@ -1447,7 +1553,7 @@ pub(crate) fn clean_app_description(raw: &str) -> String {
         }
     }
 
-    while lines_out.last().is_some_and(|l| l.is_empty()) {
+    while lines_out.last().map_or(false, |l| l.is_empty()) {
         lines_out.pop();
     }
     lines_out.join("\n")
@@ -1499,6 +1605,10 @@ mod tests {
         assert_eq!(
             normalize_forge_url("https://github.com/Owner/Launcher/releases"),
             "Owner/Launcher"
+        );
+        assert_eq!(
+            normalize_search_title("MX Player (Pro / TV)!"),
+            "mx player pro tv"
         );
     }
 }

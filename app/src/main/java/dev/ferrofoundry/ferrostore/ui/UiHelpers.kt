@@ -306,8 +306,8 @@ fun makeBadgeView(context: Context, label: String, color: Int): TextView {
 
 fun compatColor(tier: TvCompatTier): Int = when (tier) {
     TvCompatTier.TV_NATIVE -> FerroPalette.GREEN
-    TvCompatTier.TV_COMPATIBLE -> FerroPalette.BLUE
-    TvCompatTier.TOUCH_MOUSE -> FerroPalette.AMBER
+    TvCompatTier.TV_COMPATIBLE -> FerroPalette.GREEN
+    TvCompatTier.TOUCH_MOUSE -> FerroPalette.GREEN
 }
 
 fun formatBytes(bytes: Long): String {
@@ -359,7 +359,12 @@ class AppCardAdapter(
             override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean {
                 val o = oldItems[oldPos]
                 val n = apps[newPos]
-                return o == n && oldInstalled[o.packageName] == installed[n.packageName]
+                val instSame = if (o.packageName.startsWith("obt.") && oldInstalled != installed) {
+                    false
+                } else {
+                    oldInstalled[o.packageName] == installed[n.packageName]
+                }
+                return o == n && instSame
             }
         }, false)
         items = apps
@@ -465,13 +470,32 @@ class AppCardAdapter(
         val spacer = View(context).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         }
+        val compatBadge = TextView(context).apply {
+            textSize = 9.5f
+            typeface = FerroType.LABEL
+            setTextColor(FerroPalette.GREEN)
+            maxLines = 1
+            gravity = Gravity.CENTER
+            setPadding(context.dp(6), context.dp(2), context.dp(6), context.dp(2))
+            val bg = Color.argb(34, 63, 185, 80)
+            val stroke = Color.argb(125, 63, 185, 80)
+            background = makeGlassSurface(bg, bg, stroke, context.dp(1), context.dp(6).toFloat())
+        }
         val sizeView = TextView(context).apply {
             textSize = 10.5f
             typeface = FerroType.BODY
             setTextColor(FerroPalette.MUTED)
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = context.dp(6)
+            }
         }
         footer.addView(actionPill)
         footer.addView(spacer)
+        footer.addView(compatBadge)
         footer.addView(sizeView)
 
         card.addView(header)
@@ -483,7 +507,7 @@ class AppCardAdapter(
         }
         actionPill.visibility = View.INVISIBLE
 
-        return Holder(card, iconView, titleView, subView, summaryView, actionPill, sizeView)
+        return Holder(card, iconView, titleView, subView, summaryView, actionPill, compatBadge, sizeView)
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
@@ -494,12 +518,11 @@ class AppCardAdapter(
         holder.titleView.text = app.name
         holder.subView.text = "${app.source.label} v${app.versionName}"
         holder.summaryView.text = app.summary.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+        val isPhoneApp = app.compatTier == TvCompatTier.TOUCH_MOUSE
+        holder.compatBadge.text = if (isPhoneApp) "Tablet/Phone" else "TV"
         val sizeStr = formatBytes(app.sizeBytes)
-        holder.sizeView.text = if (app.compatTier == TvCompatTier.TOUCH_MOUSE) {
-            if (sizeStr.isNotEmpty()) "Tablet/Phone • $sizeStr" else "Tablet/Phone"
-        } else {
-            sizeStr
-        }
+        holder.sizeView.text = sizeStr
+        holder.sizeView.visibility = if (sizeStr.isNotEmpty()) View.VISIBLE else View.GONE
 
         when {
             hasUpdate -> {
@@ -545,6 +568,7 @@ class AppCardAdapter(
         val subView: TextView,
         val summaryView: TextView,
         val actionPill: TextView,
+        val compatBadge: TextView,
         val sizeView: TextView
     ) : RecyclerView.ViewHolder(root)
 }

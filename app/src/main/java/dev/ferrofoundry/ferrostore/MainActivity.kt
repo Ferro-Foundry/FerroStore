@@ -108,11 +108,19 @@ class MainActivity : Activity() {
         profile = DeviceProfile.detect()
         prefs = StorePreferences(applicationContext)
         db = CatalogDatabase(applicationContext)
+        if (prefs.playProfileVersion < 2) {
+            db.purgeRemoteSearchCaches()
+            if (prefs.playAuthMode == "AURORA_ANON") {
+                prefs.playAuthToken = ""
+                prefs.playGsfId = ""
+            }
+            prefs.playProfileVersion = 2
+        }
         tracker = InstalledAppsTracker(applicationContext)
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.7.5-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.7.6-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncOnStartup = true)
@@ -1177,8 +1185,14 @@ class MainActivity : Activity() {
         var lastLiveRemoteQuery = ""
         var pendingRemoteRunnable: Runnable? = null
 
-        fun combineAndSort(q: String, remoteApps: List<StoreApp>): List<StoreApp> {
-            val localMatches = db.queryApps(q, null, false, 160)
+        fun combineAndSort(q: String, remoteApps: List<StoreApp>, remoteDone: Boolean = false): List<StoreApp> {
+            val localMatches = db.queryApps(q, null, false, 160).let { list ->
+                if (!remoteDone || remoteApps.isEmpty()) {
+                    list
+                } else {
+                    list.filter { it.source != CatalogSource.APTOIDE && it.source != CatalogSource.PLAY }
+                }
+            }
             val merged = (localMatches + remoteApps)
                 .sortedBy { rankSearchMatch(it, q) }
                 .distinctBy { "${it.source.name}:${it.packageName}" }
@@ -1236,7 +1250,7 @@ class MainActivity : Activity() {
                 lastLiveRemoteQuery = q.lowercase()
 
                 if (searchGeneration.get() == gen || moveFocus) {
-                    val combined = combineAndSort(q, remoteAll)
+                    val combined = combineAndSort(q, remoteAll, remoteDone = true)
                     mainHandler.post {
                         if (searchGeneration.get() == gen || moveFocus) {
                             gridAdapter.submit(combined, installedMap)
@@ -2451,7 +2465,7 @@ class MainActivity : Activity() {
                         }
                     }
                 )
-                if (playRes.startsWith("ERR:") && (playRes.contains("401") || playRes.contains("expired", ignoreCase = true))) {
+                if (playRes.startsWith("ERR:") && (playRes.contains("401") || playRes.contains("403") || playRes.contains("expired", ignoreCase = true))) {
                     prefs.playAuthToken = ""
                     if (ensurePlaySessionBlocking()) {
                         token = prefs.playAuthToken
@@ -2477,8 +2491,9 @@ class MainActivity : Activity() {
                     }
                 }
                 if (playRes.startsWith("ERR:")) {
-                    appendLog("Play install fallback for ${app.packageName}: $playRes")
-                    showBanner("${app.name}: Play blocked/500 — trying Verified APK mirror...", 0xFF1F3A5F.toInt())
+                    val origPlayErr = playRes
+                    appendLog("Play install fallback for ${app.packageName}: $origPlayErr")
+                    showBanner("${app.name}: Play unavailable — trying Verified APK mirror...", 0xFF1F3A5F.toInt())
                     val fallbackJson = FerroNative.nativeSearchVerifiedApks(app.packageName, profile.abisCsv)
                     val fallbackApp = if (!fallbackJson.startsWith("ERR:")) {
                         runCatching { StoreApp.parseJsonArray(fallbackJson) }
@@ -2486,7 +2501,7 @@ class MainActivity : Activity() {
                             .firstOrNull { it.packageName == app.packageName && it.downloadUrl.startsWith("http") }
                     } else null
                     if (fallbackApp != null) {
-                        playRes = FerroNative.nativeDownloadAndInstall(
+                        val mirrorRes = FerroNative.nativeDownloadAndInstall(
                             filesDir.absolutePath,
                             prefs.adbHost,
                             prefs.adbPort,
@@ -2501,6 +2516,11 @@ class MainActivity : Activity() {
                                 }
                             }
                         )
+                        playRes = if (mirrorRes.startsWith("OK:")) {
+                            "OK (Verified mirror fallback): ${mirrorRes.removePrefix("OK:").trim()}"
+                        } else {
+                            "$origPlayErr | Mirror fallback: ${mirrorRes.removePrefix("ERR:").trim()}"
+                        }
                     }
                 }
                 playRes
