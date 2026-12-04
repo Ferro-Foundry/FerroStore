@@ -1,13 +1,19 @@
 package dev.ferrofoundry.ferrostore.ui
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
@@ -22,33 +28,135 @@ import dev.ferrofoundry.ferrostore.model.StoreApp
 import dev.ferrofoundry.ferrostore.model.TvCompatTier
 import java.util.Locale
 
-/**
- * Ferro-Foundry Liquid-Glass Palette & Geometric Typography
- */
 object FerroPalette {
-    const val BG = 0xFF090C12.toInt()
-    const val RAIL = 0xEE0E131D.toInt()
-    const val GLASS_CARD = 0xCC151C28.toInt()
-    const val GLASS_CARD_FOCUS = 0xF21E283A.toInt()
-    const val GLASS_PILL = 0xB3192130.toInt()
-    const val GLASS_PILL_FOCUS = 0xFF232E42.toInt()
-    const val GLASS_STROKE = 0x38FFFFFF.toInt()
-    const val GLASS_STROKE_FOCUS = 0xFFFF6B35.toInt()
+    const val BG = 0xFF0E1015.toInt()
+    const val RAIL = 0xFF0A0C10.toInt()
+    const val CARD_IDLE = 0xFF151821.toInt()
+    const val CARD_FOCUS = 0xFF1A1E29.toInt()
+    const val HERO_TOP = 0xFF161922.toInt()
+    const val HERO_BOTTOM = 0xFF11141C.toInt()
+    const val PILL_IDLE = 0xFF1C202B.toInt()
+    const val PILL_FOCUS = 0xFF252A38.toInt()
+    const val STROKE_SUBTLE = 0x26FFFFFF.toInt()
+    const val STROKE_CARD = 0x1FFFFFFF.toInt()
     const val ACCENT = 0xFFFF6B35.toInt()
-    const val ACCENT_GLOW = 0xFFFF8559.toInt()
+    const val ACCENT_GLOW = 0xFFFF8252.toInt()
     const val GREEN = 0xFF3FB950.toInt()
     const val BLUE = 0xFF58A6FF.toInt()
     const val AMBER = 0xFFE3B341.toInt()
-    const val TEXT = 0xFFF4F7FB.toInt()
-    const val TEXT_SUB = 0xFFAAB4C4.toInt()
-    const val MUTED = 0xFF7D8899.toInt()
+    const val TEXT = 0xFFF3F5F8.toInt()
+    const val TEXT_SUB = 0xFF9BA3B2.toInt()
+    const val MUTED = 0xFF727A8A.toInt()
 }
 
 object FerroType {
     val DISPLAY: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    val BRAND: Typeface = Typeface.create("sans-serif-bold", Typeface.NORMAL)
     val BODY: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     val LABEL: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     val MONO: Typeface = Typeface.MONOSPACE
+}
+
+enum class NavIconKind {
+    HOME, SEARCH, UPDATES, INSTALLED, SOURCES, SETUP
+}
+
+class NavVectorDrawable(
+    private val kind: NavIconKind,
+    private var tintColor: Int,
+    private val sizePx: Int
+) : Drawable() {
+
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = (sizePx * 0.085f).coerceAtLeast(2f)
+        color = tintColor
+    }
+
+    fun setTintColor(color: Int) {
+        if (tintColor != color) {
+            tintColor = color
+            strokePaint.color = color
+            invalidateSelf()
+        }
+    }
+
+    override fun getIntrinsicWidth(): Int = sizePx
+    override fun getIntrinsicHeight(): Int = sizePx
+
+    override fun draw(canvas: Canvas) {
+        val w = bounds.width().takeIf { it > 0 }?.toFloat() ?: sizePx.toFloat()
+        val h = bounds.height().takeIf { it > 0 }?.toFloat() ?: sizePx.toFloat()
+        val p = Path()
+
+        when (kind) {
+            NavIconKind.HOME -> {
+                p.moveTo(w * 0.16f, h * 0.48f)
+                p.lineTo(w * 0.50f, h * 0.18f)
+                p.lineTo(w * 0.84f, h * 0.48f)
+                p.moveTo(w * 0.26f, h * 0.42f)
+                p.lineTo(w * 0.26f, h * 0.82f)
+                p.lineTo(w * 0.74f, h * 0.82f)
+                p.lineTo(w * 0.74f, h * 0.42f)
+            }
+            NavIconKind.SEARCH -> {
+                canvas.drawCircle(w * 0.45f, h * 0.45f, w * 0.26f, strokePaint)
+                p.moveTo(w * 0.64f, h * 0.64f)
+                p.lineTo(w * 0.83f, h * 0.83f)
+            }
+            NavIconKind.UPDATES -> {
+                val oval = RectF(w * 0.20f, h * 0.20f, w * 0.80f, h * 0.80f)
+                p.addArc(oval, -45f, 250f)
+                p.moveTo(w * 0.68f, h * 0.18f)
+                p.lineTo(w * 0.82f, h * 0.30f)
+                p.lineTo(w * 0.66f, h * 0.36f)
+            }
+            NavIconKind.INSTALLED -> {
+                p.moveTo(w * 0.50f, h * 0.18f)
+                p.lineTo(w * 0.50f, h * 0.62f)
+                p.moveTo(w * 0.34f, h * 0.47f)
+                p.lineTo(w * 0.50f, h * 0.63f)
+                p.lineTo(w * 0.66f, h * 0.47f)
+                p.moveTo(w * 0.20f, h * 0.66f)
+                p.lineTo(w * 0.20f, h * 0.80f)
+                p.lineTo(w * 0.80f, h * 0.80f)
+                p.lineTo(w * 0.80f, h * 0.66f)
+            }
+            NavIconKind.SOURCES -> {
+                p.moveTo(w * 0.16f, h * 0.28f)
+                p.lineTo(w * 0.42f, h * 0.28f)
+                p.lineTo(w * 0.50f, h * 0.36f)
+                p.lineTo(w * 0.84f, h * 0.36f)
+                p.lineTo(w * 0.84f, h * 0.76f)
+                p.lineTo(w * 0.16f, h * 0.76f)
+                p.close()
+            }
+            NavIconKind.SETUP -> {
+                canvas.drawCircle(w * 0.50f, h * 0.50f, w * 0.16f, strokePaint)
+                for (i in 0 until 8) {
+                    val angle = Math.toRadians(i * 45.0)
+                    val cos = Math.cos(angle).toFloat()
+                    val sin = Math.sin(angle).toFloat()
+                    p.moveTo(w * 0.50f + cos * w * 0.25f, h * 0.50f + sin * h * 0.25f)
+                    p.lineTo(w * 0.50f + cos * w * 0.35f, h * 0.50f + sin * h * 0.35f)
+                }
+            }
+        }
+        canvas.drawPath(p, strokePaint)
+    }
+
+    override fun setAlpha(alpha: Int) {
+        strokePaint.alpha = alpha
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        strokePaint.colorFilter = colorFilter
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
 private val FOCUS_INTERPOLATOR = DecelerateInterpolator(1.6f)
@@ -61,9 +169,9 @@ fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density + 0.
  */
 fun Context.computeThreeColumnCardWidth(): Int {
     val screenW = resources.displayMetrics.widthPixels
-    val railW = dp(212)
-    val workspaceHorizontalPad = dp(24) * 2
-    val cardMargins = dp(6) * 6 // 3 cards * (start 6dp + end 6dp)
+    val railW = dp(216)
+    val workspaceHorizontalPad = dp(26) * 2
+    val cardMargins = dp(6) * 6
     val available = (screenW - railW - workspaceHorizontalPad - cardMargins).coerceAtLeast(dp(540))
     return available / 3
 }
@@ -84,13 +192,13 @@ fun makeGlassSurface(
 
 fun makeLiquidGlassDrawable(
     context: Context,
-    idleTop: Int = 0xCC18202E.toInt(),
-    idleBottom: Int = 0xCC111722.toInt(),
-    focusTop: Int = 0xF5243044.toInt(),
-    focusBottom: Int = 0xF5192232.toInt(),
-    idleBorder: Int = FerroPalette.GLASS_STROKE,
-    focusBorder: Int = FerroPalette.GLASS_STROKE_FOCUS,
-    radiusDp: Int = 18
+    idleTop: Int = FerroPalette.CARD_IDLE,
+    idleBottom: Int = FerroPalette.CARD_IDLE,
+    focusTop: Int = FerroPalette.CARD_FOCUS,
+    focusBottom: Int = FerroPalette.CARD_FOCUS,
+    idleBorder: Int = FerroPalette.STROKE_CARD,
+    focusBorder: Int = FerroPalette.ACCENT,
+    radiusDp: Int = 16
 ): StateListDrawable {
     val rad = context.dp(radiusDp).toFloat()
     val focused = makeGlassSurface(focusTop, focusBottom, focusBorder, context.dp(2), rad)
@@ -102,11 +210,7 @@ fun makeLiquidGlassDrawable(
     }
 }
 
-/**
- * Hardware-accelerated RenderThread focus transition: promotes to a GPU layer ONLY
- * during the 110 ms transition and releases it immediately for 0% idle GPU draw.
- */
-fun View.attachTvFocusAnimation(scaleUp: Float = 1.03f, onFocusExtra: ((Boolean) -> Unit)? = null) {
+fun View.attachTvFocusAnimation(scaleUp: Float = 1.02f, onFocusExtra: ((Boolean) -> Unit)? = null) {
     isFocusable = true
     isClickable = true
     setOnFocusChangeListener { v, hasFocus ->
@@ -115,7 +219,7 @@ fun View.attachTvFocusAnimation(scaleUp: Float = 1.03f, onFocusExtra: ((Boolean)
         v.animate()
             .scaleX(scale)
             .scaleY(scale)
-            .translationZ(if (hasFocus) 12f else 0f)
+            .translationZ(if (hasFocus) 10f else 0f)
             .setDuration(110L)
             .setInterpolator(FOCUS_INTERPOLATOR)
             .withLayer()
@@ -130,33 +234,32 @@ fun makeTvButton(
     primary: Boolean = false,
     onClick: () -> Unit
 ): TextView {
-    val idleTop = if (primary) FerroPalette.ACCENT else 0xCC1B2434.toInt()
-    val idleBottom = if (primary) 0xFFE55A28.toInt() else 0xCC131926.toInt()
+    val idleTop = if (primary) FerroPalette.ACCENT else FerroPalette.PILL_IDLE
+    val idleBottom = if (primary) FerroPalette.ACCENT else FerroPalette.PILL_IDLE
     val focusTop = if (primary) FerroPalette.ACCENT_GLOW else FerroPalette.ACCENT
-    val focusBottom = if (primary) FerroPalette.ACCENT else 0xFFE55A28.toInt()
-    val idleText = if (primary) 0xFF0A0D12.toInt() else FerroPalette.TEXT
+    val focusBottom = if (primary) FerroPalette.ACCENT_GLOW else FerroPalette.ACCENT
+    val idleText = if (primary) Color.WHITE else FerroPalette.TEXT
 
     return TextView(context).apply {
         text = label
         textSize = 12.5f
         typeface = FerroType.LABEL
-        letterSpacing = 0.02f
+        letterSpacing = 0.01f
         setTextColor(idleText)
         gravity = Gravity.CENTER
-        // Full rounded-pill stadium corners (999dp)
-        setPadding(context.dp(18), context.dp(9), context.dp(18), context.dp(9))
+        setPadding(context.dp(18), context.dp(8), context.dp(18), context.dp(8))
         background = makeLiquidGlassDrawable(
             context = context,
             idleTop = idleTop,
             idleBottom = idleBottom,
             focusTop = focusTop,
             focusBottom = focusBottom,
-            idleBorder = if (primary) 0x66FFFFFF else FerroPalette.GLASS_STROKE,
-            focusBorder = 0xCCFFFFFF.toInt(),
+            idleBorder = if (primary) Color.TRANSPARENT else FerroPalette.STROKE_SUBTLE,
+            focusBorder = 0xAAFFFFFF.toInt(),
             radiusDp = 999
         )
-        attachTvFocusAnimation(1.04f) { focused ->
-            setTextColor(if (focused || primary) 0xFF0A0D12.toInt() else FerroPalette.TEXT)
+        attachTvFocusAnimation(1.03f) { focused ->
+            setTextColor(if (focused || primary) Color.WHITE else FerroPalette.TEXT)
         }
         setOnClickListener { onClick() }
     }
@@ -175,11 +278,11 @@ fun makeTvEditText(context: Context, hintText: String, initial: String = ""): Ed
         setPadding(context.dp(16), context.dp(10), context.dp(16), context.dp(10))
         background = makeLiquidGlassDrawable(
             context = context,
-            idleTop = 0xCC141B27.toInt(),
-            idleBottom = 0xCC0F141E.toInt(),
-            focusTop = 0xF21D2738.toInt(),
-            focusBottom = 0xF2151D2B.toInt(),
-            idleBorder = FerroPalette.GLASS_STROKE,
+            idleTop = 0xFF141720,
+            idleBottom = 0xFF141720,
+            focusTop = 0xFF1A1E29,
+            focusBottom = 0xFF1A1E29,
+            idleBorder = FerroPalette.STROKE_SUBTLE,
             focusBorder = FerroPalette.ACCENT,
             radiusDp = 999
         )
@@ -191,13 +294,12 @@ fun makeBadgeView(context: Context, label: String, color: Int): TextView {
         text = label
         textSize = 10f
         typeface = FerroType.LABEL
-        letterSpacing = 0.03f
+        letterSpacing = 0.02f
         setTextColor(color)
         setPadding(context.dp(9), context.dp(3), context.dp(9), context.dp(3))
-        val topBg = Color.argb(48, Color.red(color), Color.green(color), Color.blue(color))
-        val botBg = Color.argb(26, Color.red(color), Color.green(color), Color.blue(color))
-        val stroke = Color.argb(90, Color.red(color), Color.green(color), Color.blue(color))
-        background = makeGlassSurface(topBg, botBg, stroke, context.dp(1), context.dp(999).toFloat())
+        val bg = Color.argb(38, Color.red(color), Color.green(color), Color.blue(color))
+        val stroke = Color.argb(80, Color.red(color), Color.green(color), Color.blue(color))
+        background = makeGlassSurface(bg, bg, stroke, context.dp(1), context.dp(999).toFloat())
     }
 }
 
@@ -218,7 +320,8 @@ class AppCardAdapter(
     private val context: Context,
     private val iconLoader: IconLoader,
     private val cardWidthPx: Int,
-    private val onSelect: (StoreApp) -> Unit
+    private val onSelect: (StoreApp) -> Unit,
+    private val onQuickInstall: ((StoreApp) -> Unit)? = null
 ) : RecyclerView.Adapter<AppCardAdapter.Holder>() {
 
     private var items: List<StoreApp> = emptyList()
@@ -235,12 +338,11 @@ class AppCardAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = RecyclerView.LayoutParams(cardWidthPx, context.dp(146)).apply {
+            layoutParams = RecyclerView.LayoutParams(cardWidthPx, context.dp(158)).apply {
                 setMargins(context.dp(6), context.dp(6), context.dp(6), context.dp(6))
             }
             setPadding(context.dp(14), context.dp(13), context.dp(14), context.dp(12))
-            background = makeLiquidGlassDrawable(context, radiusDp = 18)
-            attachTvFocusAnimation(1.03f)
+            background = makeLiquidGlassDrawable(context, radiusDp = 16)
         }
 
         val header = LinearLayout(context).apply {
@@ -252,11 +354,11 @@ class AppCardAdapter(
             scaleType = ImageView.ScaleType.CENTER_CROP
             clipToOutline = true
             background = makeGlassSurface(
-                0xFF1D2636.toInt(),
-                0xFF121824.toInt(),
-                FerroPalette.GLASS_STROKE,
+                0xFF202533.toInt(),
+                0xFF171B26.toInt(),
+                FerroPalette.STROKE_CARD,
                 context.dp(1),
-                context.dp(12).toFloat()
+                context.dp(11).toFloat()
             )
         }
         val titleCol = LinearLayout(context).apply {
@@ -273,7 +375,7 @@ class AppCardAdapter(
             ellipsize = TextUtils.TruncateAt.END
         }
         val subView = TextView(context).apply {
-            textSize = 11f
+            textSize = 11.5f
             typeface = FerroType.BODY
             setTextColor(FerroPalette.MUTED)
             maxLines = 1
@@ -302,25 +404,50 @@ class AppCardAdapter(
         val footer = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = context.dp(6)
+            }
         }
-        val compatView = makeBadgeView(context, "TV", FerroPalette.GREEN)
+        val actionPill = TextView(context).apply {
+            text = "Install"
+            textSize = 11f
+            typeface = FerroType.LABEL
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(context.dp(14), context.dp(4), context.dp(14), context.dp(4))
+            background = makeGlassSurface(
+                FerroPalette.ACCENT,
+                FerroPalette.ACCENT,
+                0,
+                0,
+                context.dp(999).toFloat()
+            )
+        }
         val spacer = View(context).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         }
-        val rightView = TextView(context).apply {
+        val sizeView = TextView(context).apply {
             textSize = 10.5f
-            typeface = FerroType.LABEL
+            typeface = FerroType.BODY
             setTextColor(FerroPalette.MUTED)
         }
-        footer.addView(compatView)
+        footer.addView(actionPill)
         footer.addView(spacer)
-        footer.addView(rightView)
+        footer.addView(sizeView)
 
         card.addView(header)
         card.addView(summaryView)
         card.addView(footer)
 
-        return Holder(card, iconView, titleView, subView, summaryView, compatView, rightView)
+        card.attachTvFocusAnimation(1.02f) { focused ->
+            actionPill.visibility = if (focused || actionPill.tag == "SHOW_ALWAYS") View.VISIBLE else View.INVISIBLE
+        }
+        actionPill.visibility = View.INVISIBLE
+
+        return Holder(card, iconView, titleView, subView, summaryView, actionPill, sizeView)
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
@@ -329,33 +456,44 @@ class AppCardAdapter(
         val hasUpdate = inst != null && app.versionCode > inst.versionCode
 
         holder.titleView.text = app.name
-        holder.subView.text = "${app.source.label} • v${app.versionName}"
+        holder.subView.text = "${app.source.label} v${app.versionName}"
         holder.summaryView.text = app.summary
-
-        val c = compatColor(app.compatTier)
-        holder.compatView.text = app.compatTier.badge
-        holder.compatView.setTextColor(c)
-        val topBg = Color.argb(48, Color.red(c), Color.green(c), Color.blue(c))
-        val botBg = Color.argb(26, Color.red(c), Color.green(c), Color.blue(c))
-        val stroke = Color.argb(90, Color.red(c), Color.green(c), Color.blue(c))
-        holder.compatView.background = makeGlassSurface(topBg, botBg, stroke, context.dp(1), context.dp(999).toFloat())
+        holder.sizeView.text = formatBytes(app.sizeBytes)
 
         when {
             hasUpdate -> {
-                holder.rightView.text = "UPDATE"
-                holder.rightView.setTextColor(FerroPalette.ACCENT)
+                holder.actionPill.text = "Update"
+                holder.actionPill.tag = "SHOW_ALWAYS"
+                holder.actionPill.visibility = View.VISIBLE
+                holder.actionPill.setTextColor(Color.WHITE)
+                holder.actionPill.background = makeGlassSurface(FerroPalette.ACCENT, FerroPalette.ACCENT, 0, 0, context.dp(999).toFloat())
             }
             inst != null -> {
-                holder.rightView.text = "INSTALLED"
-                holder.rightView.setTextColor(FerroPalette.GREEN)
+                holder.actionPill.text = "Installed"
+                holder.actionPill.tag = "SHOW_ALWAYS"
+                holder.actionPill.visibility = View.VISIBLE
+                holder.actionPill.setTextColor(FerroPalette.GREEN)
+                val bg = Color.argb(38, 63, 185, 80)
+                val stroke = Color.argb(90, 63, 185, 80)
+                holder.actionPill.background = makeGlassSurface(bg, bg, stroke, context.dp(1), context.dp(999).toFloat())
             }
             else -> {
-                holder.rightView.text = formatBytes(app.sizeBytes)
-                holder.rightView.setTextColor(FerroPalette.MUTED)
+                holder.actionPill.text = "Install"
+                holder.actionPill.tag = null
+                holder.actionPill.visibility = if (holder.itemView.isFocused) View.VISIBLE else View.INVISIBLE
+                holder.actionPill.setTextColor(Color.WHITE)
+                holder.actionPill.background = makeGlassSurface(FerroPalette.ACCENT, FerroPalette.ACCENT, 0, 0, context.dp(999).toFloat())
             }
         }
 
         iconLoader.load(app.iconUrl, holder.iconView)
+        holder.actionPill.setOnClickListener {
+            if (onQuickInstall != null && (inst == null || hasUpdate)) {
+                onQuickInstall.invoke(app)
+            } else {
+                onSelect(app)
+            }
+        }
         holder.itemView.setOnClickListener { onSelect(app) }
     }
 
@@ -365,7 +503,7 @@ class AppCardAdapter(
         val titleView: TextView,
         val subView: TextView,
         val summaryView: TextView,
-        val compatView: TextView,
-        val rightView: TextView
+        val actionPill: TextView,
+        val sizeView: TextView
     ) : RecyclerView.ViewHolder(root)
 }

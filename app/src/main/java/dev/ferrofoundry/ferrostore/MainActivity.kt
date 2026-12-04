@@ -38,6 +38,8 @@ import dev.ferrofoundry.ferrostore.ui.AppCardAdapter
 import dev.ferrofoundry.ferrostore.ui.FerroPalette
 import dev.ferrofoundry.ferrostore.ui.FerroType
 import dev.ferrofoundry.ferrostore.ui.IconLoader
+import dev.ferrofoundry.ferrostore.ui.NavIconKind
+import dev.ferrofoundry.ferrostore.ui.NavVectorDrawable
 import dev.ferrofoundry.ferrostore.ui.attachTvFocusAnimation
 import dev.ferrofoundry.ferrostore.ui.compatColor
 import dev.ferrofoundry.ferrostore.ui.computeThreeColumnCardWidth
@@ -54,13 +56,13 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
 
-    private enum class Tab(val label: String) {
-        HOME("Home"),
-        SEARCH("Search & Play"),
-        UPDATES("Updates"),
-        INSTALLED("Installed"),
-        SOURCES("Sources"),
-        ADB("ADB & Setup")
+    private enum class Tab(val label: String, val icon: NavIconKind) {
+        HOME("Home", NavIconKind.HOME),
+        SEARCH("Search & Play", NavIconKind.SEARCH),
+        UPDATES("Updates", NavIconKind.UPDATES),
+        INSTALLED("Installed", NavIconKind.INSTALLED),
+        SOURCES("Sources", NavIconKind.SOURCES),
+        ADB("ADB Setup", NavIconKind.SETUP)
     }
 
     private lateinit var profile: DeviceProfile
@@ -74,7 +76,14 @@ class MainActivity : Activity() {
     private val syncWorker = Executors.newSingleThreadExecutor()
     private val installWorker = Executors.newSingleThreadExecutor()
 
-    private lateinit var navButtons: MutableMap<Tab, TextView>
+    private data class NavRowViews(
+        val container: LinearLayout,
+        val iconDrawable: NavVectorDrawable,
+        val labelView: TextView,
+        val badgeView: TextView
+    )
+
+    private lateinit var navButtons: MutableMap<Tab, NavRowViews>
     private lateinit var railStatusView: TextView
     private lateinit var statusBanner: TextView
     private lateinit var contentHost: FrameLayout
@@ -100,7 +109,7 @@ class MainActivity : Activity() {
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.6.1-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.7.0-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncOnStartup = true)
@@ -134,69 +143,95 @@ class MainActivity : Activity() {
     private fun buildRootLayout(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = makeGlassSurface(0xFF0C1018.toInt(), 0xFF07090E.toInt(), 0, 0, 0f)
+            setBackgroundColor(FerroPalette.BG)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
 
-        // Liquid-Glass Navigation Rail
+        // Clean Obsidian-Glass Navigation Rail
         val rail = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeGlassSurface(0xF0111723.toInt(), 0xF00B0F18.toInt(), FerroPalette.GLASS_STROKE, dp(1), 0f)
-            setPadding(dp(16), dp(22), dp(16), dp(18))
-            layoutParams = LinearLayout.LayoutParams(dp(212), ViewGroup.LayoutParams.MATCH_PARENT)
+            background = makeGlassSurface(FerroPalette.RAIL, FerroPalette.RAIL, 0x1AFFFFFF, dp(1), 0f)
+            setPadding(dp(16), dp(24), dp(16), dp(18))
+            layoutParams = LinearLayout.LayoutParams(dp(216), ViewGroup.LayoutParams.MATCH_PARENT)
         }
 
-        rail.addView(TextView(this).apply {
-            text = "FERROSTORE"
-            textSize = 17f
-            typeface = FerroType.DISPLAY
-            letterSpacing = 0.12f
-            setTextColor(FerroPalette.ACCENT)
-        })
-        rail.addView(TextView(this).apply {
-            text = "Rust Core • ${profile.primaryAbi}"
-            textSize = 11f
-            typeface = FerroType.BODY
-            setTextColor(FerroPalette.MUTED)
+        val brandRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(2); bottomMargin = dp(20) }
+            ).apply {
+                marginStart = dp(8)
+                bottomMargin = dp(24)
+            }
+        }
+        brandRow.addView(TextView(this).apply {
+            text = "FERRO"
+            textSize = 19f
+            typeface = FerroType.BRAND
+            letterSpacing = 0.04f
+            setTextColor(FerroPalette.TEXT)
         })
+        brandRow.addView(TextView(this).apply {
+            text = "STORE"
+            textSize = 19f
+            typeface = FerroType.DISPLAY
+            letterSpacing = 0.04f
+            setTextColor(FerroPalette.TEXT_SUB)
+        })
+        rail.addView(brandRow)
 
         navButtons = LinkedHashMap()
         for (tab in Tab.entries) {
-            val btn = TextView(this).apply {
+            val iconDrawable = NavVectorDrawable(tab.icon, FerroPalette.MUTED, dp(18))
+            val iconView = ImageView(this).apply {
+                setImageDrawable(iconDrawable)
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                    marginEnd = dp(12)
+                }
+            }
+            val labelView = TextView(this).apply {
                 text = tab.label
                 textSize = 13.5f
                 typeface = FerroType.LABEL
                 setTextColor(FerroPalette.MUTED)
-                setPadding(dp(16), dp(10), dp(16), dp(10))
+                maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val badgeView = TextView(this).apply {
+                visibility = View.GONE
+                textSize = 10.5f
+                typeface = FerroType.LABEL
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                minWidth = dp(20)
+                setPadding(dp(6), dp(1), dp(6), dp(1))
+                background = makeGlassSurface(FerroPalette.ACCENT, FerroPalette.ACCENT, 0, 0, dp(999).toFloat())
+            }
+            val rowContainer = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(6) }
-                background = makeLiquidGlassDrawable(
-                    context = this@MainActivity,
-                    idleTop = Color.TRANSPARENT,
-                    idleBottom = Color.TRANSPARENT,
-                    focusTop = FerroPalette.ACCENT_GLOW,
-                    focusBottom = FerroPalette.ACCENT,
-                    idleBorder = Color.TRANSPARENT,
-                    focusBorder = 0xCCFFFFFF.toInt(),
-                    radiusDp = 999
-                )
-                attachTvFocusAnimation(1.03f) { focused ->
-                    setTextColor(
-                        when {
-                            focused -> 0xFF0A0D12.toInt()
-                            activeTab == tab -> FerroPalette.TEXT
-                            else -> FerroPalette.MUTED
-                        }
-                    )
+                addView(iconView)
+                addView(labelView)
+                addView(badgeView)
+                attachTvFocusAnimation(1.02f) { focused ->
+                    val active = activeTab == tab && selectedApp == null
+                    val fg = when {
+                        focused -> Color.WHITE
+                        active -> FerroPalette.TEXT
+                        else -> FerroPalette.MUTED
+                    }
+                    labelView.setTextColor(fg)
+                    iconDrawable.setTintColor(fg)
                 }
                 setOnClickListener {
                     selectedApp = null
@@ -206,30 +241,38 @@ class MainActivity : Activity() {
                     renderActiveView()
                 }
             }
-            navButtons[tab] = btn
-            rail.addView(btn)
+            navButtons[tab] = NavRowViews(rowContainer, iconDrawable, labelView, badgeView)
+            rail.addView(rowContainer)
         }
 
         rail.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(1, 0, 1f)
         })
 
+        val bottomStatusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(4))
+        }
+        bottomStatusRow.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) }
+            background = makeGlassSurface(FerroPalette.GREEN, FerroPalette.GREEN, 0, 0, dp(999).toFloat())
+        })
         railStatusView = TextView(this).apply {
-            text = "ADB ${prefs.adbHost}:${prefs.adbPort}"
+            text = "ADB Ready • ${catalogApps.size} Apps"
             textSize = 11f
             typeface = FerroType.BODY
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(FerroPalette.MUTED)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = makeGlassSurface(0x88161E2C.toInt(), 0x88101622.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(999).toFloat())
         }
-        rail.addView(railStatusView)
+        bottomStatusRow.addView(railStatusView)
+        rail.addView(bottomStatusRow)
 
         val rightCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-            setPadding(dp(24), dp(18), dp(24), dp(18))
+            setPadding(dp(26), dp(22), dp(26), dp(18))
         }
 
         statusBanner = TextView(this).apply {
@@ -524,26 +567,32 @@ class MainActivity : Activity() {
 
     private fun updateNavHighlight() {
         val updateCount = computeUpdatableApps().size
-        for ((tab, view) in navButtons) {
-            view.text = if (tab == Tab.UPDATES && updateCount > 0) {
-                "${tab.label} ($updateCount)"
+        for ((tab, row) in navButtons) {
+            if (tab == Tab.UPDATES && updateCount > 0) {
+                row.badgeView.text = updateCount.toString()
+                row.badgeView.visibility = View.VISIBLE
             } else {
-                tab.label
+                row.badgeView.visibility = View.GONE
             }
             val selected = tab == activeTab && selectedApp == null
-            if (!view.isFocused) {
-                view.setTextColor(if (selected) FerroPalette.TEXT else FerroPalette.MUTED)
-                view.background = makeLiquidGlassDrawable(
+            if (!row.container.isFocused) {
+                val fg = if (selected) FerroPalette.TEXT else FerroPalette.MUTED
+                row.labelView.setTextColor(fg)
+                row.iconDrawable.setTintColor(fg)
+                row.container.background = makeLiquidGlassDrawable(
                     context = this,
-                    idleTop = if (selected) 0xCC1E283A.toInt() else Color.TRANSPARENT,
-                    idleBottom = if (selected) 0xCC151D2B.toInt() else Color.TRANSPARENT,
-                    focusTop = FerroPalette.ACCENT_GLOW,
-                    focusBottom = FerroPalette.ACCENT,
-                    idleBorder = if (selected) FerroPalette.GLASS_STROKE else Color.TRANSPARENT,
-                    focusBorder = 0xCCFFFFFF.toInt(),
-                    radiusDp = 999
+                    idleTop = if (selected) FerroPalette.PILL_IDLE else Color.TRANSPARENT,
+                    idleBottom = if (selected) FerroPalette.PILL_IDLE else Color.TRANSPARENT,
+                    focusTop = FerroPalette.PILL_FOCUS,
+                    focusBottom = FerroPalette.PILL_FOCUS,
+                    idleBorder = if (selected) FerroPalette.STROKE_SUBTLE else Color.TRANSPARENT,
+                    focusBorder = FerroPalette.ACCENT,
+                    radiusDp = 14
                 )
             }
+        }
+        if (::railStatusView.isInitialized) {
+            railStatusView.text = if (syncBusy) "Syncing sources..." else "ADB Ready • ${catalogApps.size} Apps"
         }
     }
 
@@ -555,12 +604,12 @@ class MainActivity : Activity() {
             statusBanner.background = makeGlassSurface(
                 topColor,
                 bottomColor,
-                0x44FFFFFF,
+                0x38FFFFFF,
                 dp(1),
-                dp(999).toFloat()
+                dp(14).toFloat()
             )
             statusBanner.visibility = View.VISIBLE
-            railStatusView.text = if (syncBusy) "Syncing catalogs..." else "ADB ${prefs.adbHost}:${prefs.adbPort}"
+            railStatusView.text = if (syncBusy) "Syncing sources..." else "ADB Ready • ${catalogApps.size} Apps"
         }
     }
 
@@ -666,63 +715,48 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(16) }
         }
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleCol.addView(TextView(this).apply {
+        header.addView(TextView(this).apply {
             text = "Discover TV Apps"
-            textSize = 24f
+            textSize = 25f
             typeface = FerroType.DISPLAY
             setTextColor(FerroPalette.TEXT)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        titleCol.addView(TextView(this).apply {
-            text = "${catalogApps.size} cached • $syncStatus"
-            textSize = 12.5f
-            typeface = FerroType.BODY
-            setTextColor(FerroPalette.MUTED)
-        })
-        header.addView(titleCol)
-
-        header.addView(makeTvButton(this, "Sync Obtainium") { syncObtainiumOnly() }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(10) }
-        })
-        header.addView(makeTvButton(this, if (syncBusy) "Syncing..." else "Sync All Catalogs", primary = true) {
+        header.addView(makeTvButton(this, if (syncBusy) "Syncing..." else "Sync Sources", primary = false) {
             syncAllSources()
         })
         col.addView(header)
 
         if (catalogApps.isEmpty()) {
             col.addView(TextView(this).apply {
-                text = "Catalog is empty. Press 'Sync Obtainium' for upstream TV essentials or 'Sync All Catalogs' to stream F-Droid & IzzyOnDroid."
+                text = "Catalog is empty. Press 'Sync Sources' to fetch Obtainium, F-Droid, and IzzyOnDroid TV apps."
                 textSize = 14f
                 typeface = FerroType.BODY
                 setTextColor(FerroPalette.TEXT_SUB)
                 setPadding(dp(20), dp(18), dp(20), dp(18))
-                background = makeGlassSurface(0xCC18202E.toInt(), 0xCC111722.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(18).toFloat())
+                background = makeGlassSurface(FerroPalette.CARD_IDLE, FerroPalette.CARD_IDLE, FerroPalette.STROKE_CARD, dp(1), dp(18).toFloat())
             })
         } else {
-            // Featured Liquid-Glass Spotlight Pill for top TV-Native app
-            val featured = catalogApps.firstOrNull { it.compatTier.name == "TV_NATIVE" } ?: catalogApps.first()
+            val featured = catalogApps.firstOrNull { it.packageName == "com.neilturner.aerialviews" }
+                ?: catalogApps.firstOrNull { it.compatTier.name == "TV_NATIVE" }
+                ?: catalogApps.first()
             val featInst = installedMap[featured.packageName]
+
             val heroCard = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(20), dp(16), dp(20), dp(16))
-                background = makeGlassSurface(0xE61D273B.toInt(), 0xE6121826.toInt(), 0x4DFFFFFF.toInt(), dp(1), dp(22).toFloat())
+                background = makeGlassSurface(FerroPalette.HERO_TOP, FerroPalette.HERO_BOTTOM, FerroPalette.STROKE_SUBTLE, dp(1), dp(18).toFloat())
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(14) }
+                ).apply { bottomMargin = dp(18) }
             }
             val heroIcon = ImageView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(16) }
+                layoutParams = LinearLayout.LayoutParams(dp(64), dp(64)).apply { marginEnd = dp(18) }
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 clipToOutline = true
-                background = makeGlassSurface(0xFF222D42.toInt(), 0xFF141B29.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(16).toFloat())
+                background = makeGlassSurface(0xFF232938.toInt(), 0xFF171C27.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(14).toFloat())
             }
             iconLoader.load(featured.iconUrl, heroIcon)
             heroCard.addView(heroIcon)
@@ -730,32 +764,44 @@ class MainActivity : Activity() {
             val heroMeta = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(14)
+                    marginEnd = dp(16)
                 }
             }
             heroMeta.addView(TextView(this).apply {
-                text = "FEATURED FOR ANDROID TV  •  ${featured.source.label.uppercase()}"
+                text = "FEATURED FOR TV"
                 textSize = 10f
                 typeface = FerroType.LABEL
-                letterSpacing = 0.10f
+                letterSpacing = 0.08f
                 setTextColor(FerroPalette.ACCENT)
             })
             heroMeta.addView(TextView(this).apply {
-                text = "${featured.name}  v${featured.versionName}"
-                textSize = 18f
+                text = "${featured.name} v${featured.versionName}"
+                textSize = 19f
                 typeface = FerroType.DISPLAY
                 setTextColor(FerroPalette.TEXT)
                 maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(2) }
             })
             heroMeta.addView(TextView(this).apply {
                 text = featured.summary
-                textSize = 12f
+                textSize = 12.5f
                 typeface = FerroType.BODY
                 setTextColor(FerroPalette.TEXT_SUB)
                 maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(3) }
             })
             heroCard.addView(heroMeta)
 
+            val heroBtnStack = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
             val heroBtnText = if (featInst != null && featured.versionCode > featInst.versionCode) {
                 "Update"
             } else if (featInst != null) {
@@ -763,35 +809,38 @@ class MainActivity : Activity() {
             } else {
                 "Install"
             }
-            heroCard.addView(makeTvButton(this, heroBtnText, primary = true) {
+            heroBtnStack.addView(makeTvButton(this, heroBtnText, primary = true) {
                 if (featInst != null && featured.versionCode <= featInst.versionCode) {
                     tracker.launchApp(featured.packageName)
                 } else {
                     enqueueAppInstall(featured)
                 }
             }.apply {
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = dp(8)
+                layoutParams = LinearLayout.LayoutParams(dp(116), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(8)
                 }
             })
-            heroCard.addView(makeTvButton(this, "Details") {
+            heroBtnStack.addView(makeTvButton(this, "Details") {
                 selectedApp = featured
                 renderActiveView()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(dp(116), ViewGroup.LayoutParams.WRAP_CONTENT)
             })
+            heroCard.addView(heroBtnStack)
             col.addView(heroCard)
 
             val grouped = catalogApps.groupBy { it.category }.entries.sortedByDescending { it.value.size }
             for ((category, list) in grouped) {
                 col.addView(TextView(this).apply {
-                    text = "$category  (${list.size})"
-                    textSize = 15.5f
+                    text = category
+                    textSize = 16.5f
                     typeface = FerroType.DISPLAY
                     setTextColor(FerroPalette.TEXT)
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply {
-                        topMargin = dp(10)
+                        topMargin = dp(8)
                         bottomMargin = dp(6)
                     }
                 })
@@ -802,12 +851,18 @@ class MainActivity : Activity() {
                     itemAnimator = null
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        dp(160)
+                        dp(172)
                     )
-                    adapter = AppCardAdapter(this@MainActivity, iconLoader, cardWidthPx) { app ->
-                        selectedApp = app
-                        renderActiveView()
-                    }.apply { submit(list.take(25), installedMap) }
+                    adapter = AppCardAdapter(
+                        context = this@MainActivity,
+                        iconLoader = iconLoader,
+                        cardWidthPx = cardWidthPx,
+                        onSelect = { app ->
+                            selectedApp = app
+                            renderActiveView()
+                        },
+                        onQuickInstall = { app -> enqueueAppInstall(app) }
+                    ).apply { submit(list.take(25), installedMap) }
                 }
                 col.addView(rv)
             }
@@ -857,10 +912,16 @@ class MainActivity : Activity() {
                 marginEnd = dp(10)
             }
         }
-        val gridAdapter = AppCardAdapter(this, iconLoader, cardWidthPx) { app ->
-            selectedApp = app
-            renderActiveView()
-        }
+        val gridAdapter = AppCardAdapter(
+            context = this,
+            iconLoader = iconLoader,
+            cardWidthPx = cardWidthPx,
+            onSelect = { app ->
+                selectedApp = app
+                renderActiveView()
+            },
+            onQuickInstall = { app -> enqueueAppInstall(app) }
+        )
 
         val grid = RecyclerView(this).apply {
             layoutManager = GridLayoutManager(this@MainActivity, 3)
@@ -1488,7 +1549,7 @@ class MainActivity : Activity() {
             prefs.adbHost = hostIn.text.toString()
             prefs.adbPort = portIn.text.toString().toIntOrNull() ?: 5555
             appendLog("ADB target -> ${prefs.adbHost}:${prefs.adbPort}")
-            railStatusView.text = "ADB ${prefs.adbHost}:${prefs.adbPort}"
+            railStatusView.text = "ADB Ready • ${catalogApps.size} Apps"
         }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
         })
@@ -1850,7 +1911,7 @@ class MainActivity : Activity() {
                 showBanner(syncStatus, if (warnings.isEmpty()) 0xFF163A24.toInt() else 0xFF4A2C16.toInt())
             } else {
                 mainHandler.post {
-                    railStatusView.text = "ADB ${prefs.adbHost}:${prefs.adbPort}"
+                    railStatusView.text = "ADB Ready • ${catalogApps.size} Apps"
                 }
             }
             reloadLocalState()
