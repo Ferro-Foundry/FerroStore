@@ -118,13 +118,16 @@ class MainActivity : Activity() {
             prefs.playDfeCookie = ""
             prefs.playAuthMode = "NONE"
             prefs.playPromptDone = false
-            prefs.playProfileVersion = 4
+            prefs.playProfileVersion = 5
+        } else if (prefs.playProfileVersion < 5) {
+            db.purgeRemoteSearchCaches()
+            prefs.playProfileVersion = 5
         }
         tracker = InstalledAppsTracker(applicationContext)
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.7.8-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.7.9-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncOnStartup = true)

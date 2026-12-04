@@ -1118,7 +1118,6 @@ fn collect_doc_v2(root: &[u8], out: &mut Vec<ParsedDoc>) {
 
 fn try_parse_doc_v2(buf: &[u8]) -> Option<ParsedDoc> {
     let mut doc = ParsedDoc::default();
-    let mut has_app_details = false;
     let mut cur = ProtoCursor::new(buf);
     while let Some((field, wt)) = cur.next_field() {
         match (field, wt) {
@@ -1146,7 +1145,7 @@ fn try_parse_doc_v2(buf: &[u8]) -> Option<ParsedDoc> {
                 }
             }
             (13, 2) => {
-                has_app_details |= parse_doc_details(cur.read_bytes()?, &mut doc);
+                parse_doc_details(cur.read_bytes()?, &mut doc);
             }
             (7, 2) | (22, 2) => {
                 if let Ok(s) = std::str::from_utf8(cur.read_bytes()?) {
@@ -1175,10 +1174,7 @@ fn try_parse_doc_v2(buf: &[u8]) -> Option<ParsedDoc> {
             }
         }
     }
-    if !doc.package_name.is_empty()
-        && !doc.title.is_empty()
-        && (doc.version_code > 0 || has_app_details)
-    {
+    if !doc.package_name.is_empty() && !doc.title.is_empty() && doc.version_code > 0 {
         Some(doc)
     } else {
         None
@@ -1221,20 +1217,17 @@ fn parse_doc_image(buf: &[u8]) -> Option<(u64, String)> {
     Some((img_type, url))
 }
 
-fn parse_doc_details(buf: &[u8], doc: &mut ParsedDoc) -> bool {
+fn parse_doc_details(buf: &[u8], doc: &mut ParsedDoc) {
     let mut cur = ProtoCursor::new(buf);
-    let mut found = false;
     while let Some((f, wt)) = cur.next_field() {
         if f == 1 && wt == 2 {
             if let Some(app_buf) = cur.read_bytes() {
                 parse_app_details(app_buf, doc);
-                found = true;
             }
         } else if !cur.skip_field(wt) {
             break;
         }
     }
-    found
 }
 
 fn parse_app_details(buf: &[u8], doc: &mut ParsedDoc) {
@@ -1320,10 +1313,11 @@ fn scan_delivery_submsg(buf: &[u8], depth: usize, out: &mut DeliveryData) {
     while let Some((f, wt)) = cur.next_field() {
         match (f, wt) {
             (1, 0) => {
-                if out.download_size == 0 {
-                    if let Some(sz) = cur.read_varint() {
-                        out.download_size = sz as i64;
-                    }
+                let Some(sz) = cur.read_varint() else {
+                    break;
+                };
+                if sz > 100 && out.download_size <= 1 {
+                    out.download_size = sz as i64;
                 }
             }
             (3, 2) => {
@@ -1443,4 +1437,89 @@ fn percent_encode(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pb_field_bytes(field: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_varint(&mut out, ((field as usize) << 3) | 2);
+        write_varint(&mut out, payload.len());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn pb_field_varint(field: u32, val: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_varint(&mut out, ((field as usize) << 3) | 0);
+        write_varint(&mut out, val);
+        out
+    }
+
+    #[test]
+    fn test_parse_delivery_data_with_status_varint() {
+        let cookie = [
+            pb_field_bytes(1, b"MarketDA"),
+            pb_field_bytes(2, b"123456"),
+        ]
+        .concat();
+        let split = [
+            pb_field_bytes(1, b"config.armeabi_v7a"),
+            pb_field_varint(2, 12_000_000),
+            pb_field_bytes(4, b"sha1hash_ignored"),
+            pb_field_bytes(5, b"https://play.googleapis.com/download/split"),
+        ]
+        .concat();
+        let app_deliv = [
+            pb_field_varint(1, 45_000_000),
+            pb_field_bytes(3, b"https://play.googleapis.com/download/base"),
+            pb_field_bytes(5, &cookie),
+            pb_field_bytes(15, &split),
+        ]
+        .concat();
+        // DeliveryResponse has field 1 = status=1 (varint) before field 2 = AndroidAppDeliveryData
+        let delivery_resp = [pb_field_varint(1, 1), pb_field_bytes(2, &app_deliv)].concat();
+        let payload = pb_field_bytes(21, &delivery_resp);
+        let wrapper = pb_field_bytes(1, &payload);
+
+        let parsed = parse_delivery_data(&wrapper);
+        assert_eq!(parsed.download_url, "https://play.googleapis.com/download/base");
+        assert_eq!(parsed.download_size, 45_000_000);
+        assert_eq!(parsed.cookie_header, "MarketDA=123456");
+        assert_eq!(parsed.splits.len(), 1);
+        assert_eq!(parsed.splits[0].name, "config.armeabi_v7a");
+        assert_eq!(parsed.splits[0].download_url, "https://play.googleapis.com/download/split");
+    }
+
+    #[test]
+    fn test_try_parse_doc_v2_requires_positive_version_code() {
+        let app_details_zero = pb_field_bytes(4, b"457.0.0.55.73");
+        let details_wrap_zero = pb_field_bytes(1, &app_details_zero);
+        let doc_zero = [
+            pb_field_bytes(1, b"com.instagram.android"),
+            pb_field_bytes(5, b"Instagram"),
+            pb_field_bytes(13, &details_wrap_zero),
+        ]
+        .concat();
+        assert!(try_parse_doc_v2(&doc_zero).is_none());
+
+        let app_details_ok = [
+            pb_field_varint(3, 1_123_078_062),
+            pb_field_bytes(4, b"540.0.0"),
+        ]
+        .concat();
+        let details_wrap_ok = pb_field_bytes(1, &app_details_ok);
+        let doc_ok = [
+            pb_field_bytes(1, b"com.instagram.lite"),
+            pb_field_bytes(5, b"Instagram Lite"),
+            pb_field_bytes(7, b"<p>Full description</p>"),
+            pb_field_bytes(13, &details_wrap_ok),
+        ]
+        .concat();
+        let parsed = try_parse_doc_v2(&doc_ok).expect("valid doc");
+        assert_eq!(parsed.version_code, 1_123_078_062);
+        assert_eq!(parsed.description, "Full description");
+    }
 }
