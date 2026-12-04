@@ -109,7 +109,7 @@ class MainActivity : Activity() {
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.7.2-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.7.3-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncOnStartup = true)
@@ -1178,7 +1178,10 @@ class MainActivity : Activity() {
     private fun buildInstalledView(): View {
         val list = installedMap.values.sortedBy { it.label.lowercase() }
         val scroll = ScrollView(this)
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(24))
+        }
 
         col.addView(TextView(this).apply {
             text = "Installed User Apps (${list.size})"
@@ -1192,19 +1195,97 @@ class MainActivity : Activity() {
         })
 
         for (app in list) {
-            col.addView(buildActionRow(
-                title = app.label,
-                subtitle = "${app.packageName} • v${app.versionName} (${app.versionCode})",
-                actions = listOf(
-                    "Landscape" to { launchAppInLandscape(app.packageName) },
-                    "Open" to { tracker.launchApp(app.packageName) },
-                    "Stop" to { runRustForceStop(app.packageName) },
-                    "Uninstall" to { runRustUninstall(app.packageName) }
-                )
-            ))
+            col.addView(buildInstalledAppCard(app))
         }
         scroll.addView(col)
         return scroll
+    }
+
+    private fun buildInstalledAppCard(app: InstalledAppInfo): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            background = makeGlassSurface(0xAA131926.toInt(), 0xAA0E131D.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(14).toFloat())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        textCol.addView(TextView(this).apply {
+            text = app.label
+            textSize = 14f
+            typeface = FerroType.DISPLAY
+            setTextColor(FerroPalette.TEXT)
+        })
+        val kindLabel = if (app.isTvNative) "TV Native" else "Phone / Tablet"
+        textCol.addView(TextView(this).apply {
+            text = "${app.packageName} • v${app.versionName} (${app.versionCode}) • $kindLabel"
+            textSize = 11.5f
+            typeface = FerroType.BODY
+            setTextColor(FerroPalette.MUTED)
+        })
+        topRow.addView(textCol)
+        for ((label, handler) in listOf(
+            "Open" to { tracker.launchApp(app.packageName) },
+            "Stop" to { runRustForceStop(app.packageName) },
+            "Uninstall" to { runRustUninstall(app.packageName) }
+        )) {
+            topRow.addView(makeTvButton(this, label, onClick = handler).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(8) }
+            })
+        }
+        card.addView(topRow)
+
+        val compatRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        compatRow.addView(TextView(this).apply {
+            text = "Display:"
+            textSize = 11.5f
+            typeface = FerroType.LABEL
+            setTextColor(FerroPalette.TEXT_SUB)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(8) }
+        })
+        for ((label, mode) in listOf(
+            "Keep Ratio" to "keep_ratio",
+            "Portrait Box (9:16)" to "portrait_box",
+            "Auto-Fit" to "auto_fit"
+        )) {
+            compatRow.addView(makeTvButton(this, label) {
+                launchAppWithCompatMode(app.packageName, mode)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(8) }
+            })
+        }
+        card.addView(compatRow)
+        return card
     }
 
     private fun buildSourcesView(): View {
@@ -1563,33 +1644,49 @@ class MainActivity : Activity() {
         }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
         })
-        row1.addView(makeTvButton(this, if (prefs.strictTvFilter) "Catalog: TV Only" else "Catalog: TV + Phone/Tablet") {
-            prefs.strictTvFilter = !prefs.strictTvFilter
-            reloadLocalState()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
+        row1.addView(makeTvButton(this, "Clear Icon Cache") {
+            iconLoader.clear()
+            appendLog("Cleared icon cache")
         })
-        row1.addView(makeTvButton(this, if (prefs.forceLandscapeMobileApps) "Force Landscape: ON" else "Force Landscape: OFF") {
-            prefs.forceLandscapeMobileApps = !prefs.forceLandscapeMobileApps
-            if (prefs.forceLandscapeMobileApps) {
-                installWorker.execute {
-                    val res = FerroNative.nativeSetForceLandscape(filesDir.absolutePath, prefs.adbHost, prefs.adbPort)
-                    appendLog(res)
-                    showBanner(res, 0xFF163A24.toInt())
-                }
+        col.addView(row1)
+
+        val rowCompat = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        rowCompat.addView(makeTvButton(this, if (prefs.aspectSafeMode) "Aspect Safe Mode: ON" else "Aspect Safe Mode: OFF") {
+            prefs.aspectSafeMode = !prefs.aspectSafeMode
+            if (prefs.aspectSafeMode) {
+                applyAspectSafeMode(allowResize = false)
+            } else {
+                resetDisplayCompat()
             }
             renderActiveView()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
         })
-        row1.addView(makeTvButton(this, "Clear Icon Cache") {
-            iconLoader.clear()
-            appendLog("Cleared RGB_565 icon cache")
+        rowCompat.addView(makeTvButton(this, "Keep Ratio") {
+            applyAspectSafeMode(allowResize = false)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
         })
-        col.addView(row1)
+        rowCompat.addView(makeTvButton(this, "Auto-Fit") {
+            applyAspectSafeMode(allowResize = true)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
+        })
+        rowCompat.addView(makeTvButton(this, "Reset Display") {
+            resetDisplayCompat()
+        })
+        col.addView(rowCompat)
 
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1613,7 +1710,7 @@ class MainActivity : Activity() {
                 showBanner(res, if (res.startsWith("OK:")) 0xFF163A24.toInt() else 0xFF4D1A1A.toInt())
             }
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
         })
         row2.addView(makeTvButton(this, "2. Test Silent Self-Reinstall") {
             appendLog("Rust streaming self-APK via pm install-write...")
@@ -1627,6 +1724,12 @@ class MainActivity : Activity() {
                 appendLog(res)
                 showBanner(res, if (res.startsWith("OK:")) 0xFF163A24.toInt() else 0xFF4D1A1A.toInt())
             }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
+        })
+        row2.addView(makeTvButton(this, if (prefs.strictTvFilter) "Catalog: TV Only" else "Catalog: TV + Phone/Tablet") {
+            prefs.strictTvFilter = !prefs.strictTvFilter
+            reloadLocalState()
         })
         col.addView(row2)
 
@@ -1714,7 +1817,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
+            ).apply { bottomMargin = dp(10) }
         }
         val installLabel = when {
             hasUpdate -> "Update Silently to v${app.versionName}"
@@ -1725,10 +1828,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
         })
         if (inst != null) {
-            actions.addView(makeTvButton(this, "Launch in Landscape") { launchAppInLandscape(app.packageName) }.apply {
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
-            })
-            actions.addView(makeTvButton(this, "Launch") { tracker.launchApp(app.packageName) }.apply {
+            actions.addView(makeTvButton(this, "Open") { tracker.launchApp(app.packageName) }.apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
             })
             actions.addView(makeTvButton(this, "Uninstall") { runRustUninstall(app.packageName) }.apply {
@@ -1740,6 +1840,44 @@ class MainActivity : Activity() {
             renderActiveView()
         })
         card.addView(actions)
+
+        if (inst != null) {
+            val compatActions = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+            compatActions.addView(makeTvButton(this, "Launch (Keep Ratio)") {
+                launchAppWithCompatMode(app.packageName, "keep_ratio")
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
+            })
+            compatActions.addView(makeTvButton(this, "Portrait Box (9:16)") {
+                launchAppWithCompatMode(app.packageName, "portrait_box")
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
+            })
+            compatActions.addView(makeTvButton(this, "Auto-Fit Landscape") {
+                launchAppWithCompatMode(app.packageName, "auto_fit")
+            })
+            card.addView(compatActions)
+        }
+
+        if (app.compatTier.name == "TOUCH_MOUSE") {
+            card.addView(TextView(this).apply {
+                text = "Phone/Tablet app: use 'Launch (Keep Ratio)' or 'Portrait Box (9:16)' if it has no landscape view so UI & text never stretch."
+                textSize = 11.5f
+                typeface = FerroType.BODY
+                setTextColor(FerroPalette.AMBER)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            })
+        }
 
         val descScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -1992,9 +2130,9 @@ class MainActivity : Activity() {
                     }
                 )
             }
-            if (res.startsWith("OK:") && prefs.forceLandscapeMobileApps && app.compatTier.name == "TOUCH_MOUSE") {
-                val lsRes = FerroNative.nativeSetForceLandscape(filesDir.absolutePath, prefs.adbHost, prefs.adbPort)
-                appendLog("Phone/Tablet landscape compat -> $lsRes")
+            if (res.startsWith("OK:") && prefs.aspectSafeMode && app.compatTier.name == "TOUCH_MOUSE") {
+                val lsRes = FerroNative.nativeSetAspectSafeMode(filesDir.absolutePath, prefs.adbHost, prefs.adbPort, false)
+                appendLog("Phone/Tablet aspect-safe compat -> $lsRes")
             }
             appendLog("${app.name} -> $res")
             showBanner("${app.name}: $res", if (res.startsWith("OK:")) 0xFF163A24.toInt() else 0xFF4D1A1A.toInt())
@@ -2037,16 +2175,56 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun launchAppInLandscape(packageName: String) {
-        showBanner("Forcing landscape & launching $packageName...", 0xFF1F3A5F.toInt())
+    private fun launchAppWithCompatMode(packageName: String, mode: String) {
+        val modeLabel = when (mode) {
+            "portrait_box" -> "9:16 Portrait Box"
+            "auto_fit" -> "Auto-Fit Landscape"
+            else -> "Aspect-Safe Keep Ratio"
+        }
+        showBanner("Launching $packageName ($modeLabel)...", 0xFF1F3A5F.toInt())
         installWorker.execute {
-            val res = FerroNative.nativeLaunchLandscape(filesDir.absolutePath, prefs.adbHost, prefs.adbPort, packageName)
-            appendLog("Landscape launch $packageName -> $res")
+            val res = FerroNative.nativeLaunchWithCompatMode(
+                filesDir.absolutePath,
+                prefs.adbHost,
+                prefs.adbPort,
+                packageName,
+                mode
+            )
+            appendLog("$modeLabel launch $packageName -> $res")
             if (res.startsWith("OK:")) {
                 showBanner(res, 0xFF163A24.toInt())
             } else {
+                showBanner("ADB unavailable ($res); opening normally...", 0xFF4A2C16.toInt())
                 mainHandler.post { tracker.launchApp(packageName) }
             }
+        }
+    }
+
+    private fun applyAspectSafeMode(allowResize: Boolean) {
+        val label = if (allowResize) "Auto-Fit Landscape" else "Aspect-Safe Mode (Keep Ratio)"
+        showBanner("Applying $label via Rust ADB...", 0xFF1F3A5F.toInt())
+        installWorker.execute {
+            val res = FerroNative.nativeSetAspectSafeMode(
+                filesDir.absolutePath,
+                prefs.adbHost,
+                prefs.adbPort,
+                allowResize
+            )
+            appendLog("$label -> $res")
+            showBanner(res, if (res.startsWith("OK:")) 0xFF163A24.toInt() else 0xFF4D1A1A.toInt())
+        }
+    }
+
+    private fun resetDisplayCompat() {
+        showBanner("Resetting TV orientation & window mode...", 0xFF1F3A5F.toInt())
+        installWorker.execute {
+            val res = FerroNative.nativeResetDisplayCompat(
+                filesDir.absolutePath,
+                prefs.adbHost,
+                prefs.adbPort
+            )
+            appendLog("Reset display compat -> $res")
+            showBanner(res, if (res.startsWith("OK:")) 0xFF163A24.toInt() else 0xFF4D1A1A.toInt())
         }
     }
 

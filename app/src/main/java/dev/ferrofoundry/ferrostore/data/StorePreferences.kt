@@ -18,7 +18,7 @@ class StorePreferences(context: Context) {
         get() = prefs.getBoolean("strict_tv_filter", false)
         set(value) = prefs.edit().putBoolean("strict_tv_filter", value).apply()
 
-    var forceLandscapeMobileApps: Boolean
+    var aspectSafeMode: Boolean
         get() = prefs.getBoolean("force_landscape_mobile", true)
         set(value) = prefs.edit().putBoolean("force_landscape_mobile", value).apply()
 

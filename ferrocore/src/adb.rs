@@ -156,7 +156,7 @@ impl LoopbackAdbClient {
             device_banner: String::new(),
         };
 
-        client.write_packet(CMD_CNXN, A_VERSION, 256 * 1024, b"host::\\0")?;
+        client.write_packet(CMD_CNXN, A_VERSION, 256 * 1024, b"host::\0")?;
 
         let mut sent_sig = false;
         let mut sent_pub = false;
@@ -167,7 +167,7 @@ impl LoopbackAdbClient {
                 CMD_CNXN => {
                     client.max_data = (pkt.arg1 as usize).clamp(4096, 256 * 1024);
                     client.device_banner = String::from_utf8_lossy(&pkt.payload)
-                        .trim_end_matches('\\0')
+                        .trim_end_matches('\0')
                         .to_string();
                     let _ = client.stream.set_read_timeout(Some(Duration::from_secs(45)));
                     let _ = client.stream.set_write_timeout(Some(Duration::from_secs(45)));
@@ -241,9 +241,10 @@ impl LoopbackAdbClient {
         self.shell(&format!("am force-stop {clean}"))
     }
 
-    pub fn enable_force_landscape(&mut self) -> Result<String, String> {
-        let _ = self.shell("settings put global force_resizable_activities 1");
+    fn apply_tv_orientation_lock(&mut self) {
         let _ = self.shell("settings put system accelerometer_rotation 0");
+        let _ = self.shell("settings put system user_rotation 0");
+        let _ = self.shell("wm user-rotation lock 0");
         let wm_out = self
             .shell("wm set-ignore-orientation-request true")
             .unwrap_or_default();
@@ -252,34 +253,161 @@ impl LoopbackAdbClient {
         {
             let _ = self.shell("cmd window set-ignore-orientation-request true");
         }
-        Ok("Landscape & resizable tablet mode enabled".to_string())
+        let fix_out = self
+            .shell("wm fixed-to-user-rotation enabled")
+            .unwrap_or_default();
+        if fix_out.to_ascii_lowercase().contains("unknown")
+            || fix_out.to_ascii_lowercase().contains("error")
+        {
+            let _ = self.shell("cmd window fixed-to-user-rotation enabled");
+        }
     }
 
-    pub fn launch_in_landscape(&mut self, pkg: &str) -> Result<String, String> {
-        let clean = sanitize_token(pkg)?;
-        let _ = self.enable_force_landscape();
-        let resolved = self
-            .shell(&format!(
-                "cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {clean}"
-            ))
-            .unwrap_or_default();
-        let component = resolved
-            .lines()
-            .map(str::trim)
-            .find(|l| l.contains('/') && !l.starts_with("priority"))
-            .unwrap_or("");
-        if !component.is_empty() {
-            let start_out = self.shell(&format!(
-                "am start --windowingMode 1 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {component}"
-            ))?;
-            if !start_out.to_ascii_lowercase().contains("error") {
-                return Ok(format!("Launched {clean} in landscape"));
+    pub fn enable_aspect_safe_mode(&mut self, allow_resize: bool) -> Result<String, String> {
+        self.apply_tv_orientation_lock();
+        let resize_val = if allow_resize { "1" } else { "0" };
+        let _ = self.shell(&format!("settings put global force_resizable_activities {resize_val}"));
+        let _ = self.shell("settings put global enable_freeform_support 0");
+        if allow_resize {
+            Ok("Auto-Fit Landscape enabled (resizable + orientation lock, no stretch)".to_string())
+        } else {
+            Ok("Aspect-Safe Keep-Ratio mode enabled (orientation locked, zero stretch)".to_string())
+        }
+    }
+
+    pub fn reset_display_compat(&mut self) -> Result<String, String> {
+        let _ = self.shell("settings put global force_resizable_activities 0");
+        let _ = self.shell("settings put global enable_freeform_support 0");
+        let _ = self.shell("wm set-ignore-orientation-request false");
+        let _ = self.shell("cmd window set-ignore-orientation-request false");
+        let _ = self.shell("wm fixed-to-user-rotation default");
+        let _ = self.shell("cmd window fixed-to-user-rotation default");
+        let _ = self.shell("wm user-rotation free");
+        Ok("Display orientation & compatibility reset to TV defaults".to_string())
+    }
+
+    fn resolve_launcher_component(&mut self, clean_pkg: &str) -> String {
+        for category in [
+            "android.intent.category.LAUNCHER",
+            "android.intent.category.LEANBACK_LAUNCHER",
+        ] {
+            let resolved = self
+                .shell(&format!(
+                    "cmd package resolve-activity --brief -c {category} {clean_pkg}"
+                ))
+                .unwrap_or_default();
+            if let Some(line) = resolved
+                .lines()
+                .map(str::trim)
+                .find(|l| l.contains('/') && !l.starts_with("priority"))
+            {
+                let clean = sanitize_component(line);
+                if !clean.is_empty() {
+                    return clean;
+                }
             }
         }
-        self.shell(&format!(
-            "monkey -p {clean} -c android.intent.category.LAUNCHER 1"
+        String::new()
+    }
+
+    fn launch_app_clean(
+        &mut self,
+        clean_pkg: &str,
+        windowing_mode: Option<u8>,
+    ) -> Result<(), String> {
+        let component = self.resolve_launcher_component(clean_pkg);
+        if !component.is_empty() {
+            let cmd = match windowing_mode {
+                Some(mode) => format!(
+                    "am start --windowingMode {mode} -a android.intent.action.MAIN -n {component}"
+                ),
+                None => format!("am start -a android.intent.action.MAIN -n {component}"),
+            };
+            let start_out = self.shell(&cmd)?;
+            let lower = start_out.to_ascii_lowercase();
+            if !lower.contains("error") && !lower.contains("exception") {
+                return Ok(());
+            }
+            if windowing_mode.is_some() {
+                return Err(start_out);
+            }
+        } else if windowing_mode.is_some() {
+            return Err(format!("No launcher activity found for {clean_pkg}"));
+        }
+
+        let monkey_out = self.shell(&format!(
+            "monkey -p {clean_pkg} -c android.intent.category.LAUNCHER 1"
         ))?;
-        Ok(format!("Launched {clean} in landscape"))
+        if monkey_out.to_ascii_lowercase().contains("no activities found") {
+            return Err(format!("No launcher activity found for {clean_pkg}"));
+        }
+        Ok(())
+    }
+
+    pub fn launch_with_compat_mode(&mut self, pkg: &str, mode: &str) -> Result<String, String> {
+        let clean = sanitize_token(pkg)?;
+        match mode.trim().to_ascii_lowercase().as_str() {
+            "auto_fit" => {
+                let _ = self.enable_aspect_safe_mode(true);
+                let _ = self.shell(&format!("am force-stop {clean}"));
+                self.launch_app_clean(&clean, None)?;
+                Ok(format!("Launched {clean} in Auto-Fit Landscape mode"))
+            }
+            "portrait_box" => {
+                self.apply_tv_orientation_lock();
+                let _ = self.shell("settings put global force_resizable_activities 1");
+                let _ = self.shell("settings put global enable_freeform_support 1");
+                let _ = self.shell(&format!("am force-stop {clean}"));
+
+                if self.launch_app_clean(&clean, Some(5)).is_err() {
+                    let _ = self.enable_aspect_safe_mode(false);
+                    self.launch_app_clean(&clean, None)?;
+                    return Ok(format!(
+                        "Freeform unsupported on TV; launched {clean} in Keep-Ratio mode"
+                    ));
+                }
+
+                std::thread::sleep(Duration::from_millis(450));
+                let wm_size = self.shell("wm size").unwrap_or_default();
+                if let Some((w, h)) = parse_display_size(&wm_size) {
+                    if let Some((l, t, r, b)) = compute_portrait_box_bounds(w, h) {
+                        let mut task_id = self
+                            .shell("dumpsys activity activities")
+                            .ok()
+                            .and_then(|d| parse_task_id_for_package(&d, &clean));
+                        if task_id.is_none() {
+                            task_id = self
+                                .shell("am stack list")
+                                .ok()
+                                .and_then(|d| parse_task_id_for_package(&d, &clean));
+                        }
+                        if let Some(tid) = task_id {
+                            let resize_out = self
+                                .shell(&format!("am task resize {tid} {l} {t} {r} {b}"))
+                                .unwrap_or_default();
+                            let lower = resize_out.to_ascii_lowercase();
+                            if lower.contains("unknown") || lower.contains("error") {
+                                let _ = self.shell(&format!(
+                                    "cmd activity task resize {tid} {l} {t} {r} {b}"
+                                ));
+                            }
+                            return Ok(format!(
+                                "Launched {clean} in 9:16 Portrait Box ({}x{})",
+                                r - l,
+                                b - t
+                            ));
+                        }
+                    }
+                }
+                Ok(format!("Launched {clean} in Portrait Box window"))
+            }
+            _ => {
+                let _ = self.enable_aspect_safe_mode(false);
+                let _ = self.shell(&format!("am force-stop {clean}"));
+                self.launch_app_clean(&clean, None)?;
+                Ok(format!("Launched {clean} in Aspect-Safe Keep-Ratio mode"))
+            }
+        }
     }
 
     pub fn install_single_stream<R: Read>(
@@ -577,6 +705,108 @@ fn sanitize_split_name(raw: &str, idx: usize) -> String {
     }
 }
 
+fn sanitize_component(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '$'))
+        .collect();
+    if let Some((pkg, cls)) = clean.split_once('/') {
+        if !pkg.is_empty() && !cls.is_empty() {
+            return clean;
+        }
+    }
+    String::new()
+}
+
+pub fn parse_display_size(wm_size_output: &str) -> Option<(i32, i32)> {
+    let mut physical: Option<(i32, i32)> = None;
+    let mut override_sz: Option<(i32, i32)> = None;
+    for line in wm_size_output.lines() {
+        let trimmed = line.trim();
+        let parse_pair = |raw: &str| -> Option<(i32, i32)> {
+            let (w_str, h_str) = raw.trim().split_once('x')?;
+            let w = w_str.trim().parse::<i32>().ok()?;
+            let h = h_str.trim().parse::<i32>().ok()?;
+            if w > 0 && h > 0 {
+                Some((w, h))
+            } else {
+                None
+            }
+        };
+        if let Some(rest) = trimmed.strip_prefix("Override size:") {
+            override_sz = parse_pair(rest);
+        } else if let Some(rest) = trimmed.strip_prefix("Physical size:") {
+            physical = parse_pair(rest);
+        }
+    }
+    override_sz.or(physical)
+}
+
+pub fn compute_portrait_box_bounds(width: i32, height: i32) -> Option<(i32, i32, i32, i32)> {
+    if width <= height || width < 320 || height < 320 {
+        return None;
+    }
+    let margin_y = (height / 50).clamp(0, 32);
+    let top = margin_y;
+    let bottom = height - margin_y;
+    let box_h = bottom - top;
+    let box_w = ((box_h * 9) / 16).clamp(240, width - 32);
+    let left = (width - box_w) / 2;
+    let right = left + box_w;
+    Some((left, top, right, bottom))
+}
+
+fn is_pkg_boundary_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
+}
+
+fn contains_package_token(line: &str, pkg: &str) -> bool {
+    if pkg.is_empty() {
+        return false;
+    }
+    let bytes = line.as_bytes();
+    for (start, _) in line.match_indices(pkg) {
+        let end = start + pkg.len();
+        let before_ok = start == 0 || !is_pkg_boundary_char(bytes[start - 1]);
+        let after_ok = bytes.get(end).map_or(true, |&b| !is_pkg_boundary_char(b));
+        if before_ok && after_ok {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_digits_after(s: &str, marker: &str) -> Option<i32> {
+    let mut rest = s;
+    while let Some(idx) = rest.find(marker) {
+        let after = &rest[idx + marker.len()..];
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() {
+            if let Ok(id) = digits.parse::<i32>() {
+                if id > 0 {
+                    return Some(id);
+                }
+            }
+        }
+        rest = after;
+    }
+    None
+}
+
+pub fn parse_task_id_for_package(dump: &str, pkg: &str) -> Option<i32> {
+    for line in dump.lines() {
+        if !contains_package_token(line, pkg) {
+            continue;
+        }
+        if let Some(id) = extract_digits_after(line, "taskId=")
+            .or_else(|| extract_digits_after(line, "#"))
+        {
+            return Some(id);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,5 +826,45 @@ mod tests {
             Some("194827162".to_string())
         );
         assert_eq!(parse_session_id("Failure [INSTALL_FAILED]"), None);
+    }
+
+    #[test]
+    fn test_parse_display_size_prefers_override() {
+        assert_eq!(
+            parse_display_size("Physical size: 3840x2160\nOverride size: 1920x1080\n"),
+            Some((1920, 1080))
+        );
+        assert_eq!(
+            parse_display_size("Physical size: 1280x720"),
+            Some((1280, 720))
+        );
+        assert_eq!(parse_display_size("Unknown"), None);
+    }
+
+    #[test]
+    fn test_compute_portrait_box_bounds() {
+        assert_eq!(
+            compute_portrait_box_bounds(1920, 1080),
+            Some((668, 21, 1251, 1059))
+        );
+        assert_eq!(
+            compute_portrait_box_bounds(1280, 720),
+            Some((445, 14, 834, 706))
+        );
+        assert_eq!(compute_portrait_box_bounds(1080, 1920), None);
+    }
+
+    #[test]
+    fn test_parse_task_id_for_package() {
+        let android13 = "\
+          * Task{a1b2c3d #108 type=standard A=10214:com.example.app.pro U=0 visible=true}\n\
+          * Task{f9e8d7c #215 type=standard A=10215:com.example.app U=0 visible=true}";
+        assert_eq!(parse_task_id_for_package(android13, "com.example.app"), Some(215));
+
+        let android9 = "TaskRecord{b123 #42 A=com.demo.player U=0 StackId=1 sz=1}";
+        assert_eq!(parse_task_id_for_package(android9, "com.demo.player"), Some(42));
+
+        let stack_list = "taskId=77: com.demo.player/com.demo.MainActivity bounds=[0,0][1920,1080]";
+        assert_eq!(parse_task_id_for_package(stack_list, "com.demo.player"), Some(77));
     }
 }

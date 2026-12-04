@@ -10,7 +10,7 @@ use crate::catalog::{
 };
 use crate::playstore::{acquire_aurora_session, play_download_and_install, play_search};
 use jni::objects::{JClass, JObject, JString, JValue};
-use jni::sys::{jint, jlong, jstring};
+use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 use std::path::Path;
 
@@ -401,19 +401,20 @@ pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeE
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeSetForceLandscape<'local>(
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeSetAspectSafeMode<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     key_dir: JString<'local>,
     host: JString<'local>,
     port: jint,
+    allow_resize: jboolean,
 ) -> jstring {
     let res = (|| -> Result<String, String> {
         let kd = jstr_to_string(&mut env, &key_dir)?;
         let h = jstr_to_string(&mut env, &host)?;
         let kp = AdbKeyPair::load_or_create(Path::new(&kd))?;
         let mut adb = LoopbackAdbClient::connect(&kp, &h, port as u16, || {})?;
-        let out = adb.enable_force_landscape()?;
+        let out = adb.enable_aspect_safe_mode(allow_resize != 0)?;
         Ok(format!("OK: {out}"))
     })();
 
@@ -425,21 +426,47 @@ pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeS
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeLaunchLandscape<'local>(
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeResetDisplayCompat<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    key_dir: JString<'local>,
+    host: JString<'local>,
+    port: jint,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let kd = jstr_to_string(&mut env, &key_dir)?;
+        let h = jstr_to_string(&mut env, &host)?;
+        let kp = AdbKeyPair::load_or_create(Path::new(&kd))?;
+        let mut adb = LoopbackAdbClient::connect(&kp, &h, port as u16, || {})?;
+        let out = adb.reset_display_compat()?;
+        Ok(format!("OK: {out}"))
+    })();
+
+    let out = match res {
+        Ok(s) => s,
+        Err(e) => format!("ERR: {e}"),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeLaunchWithCompatMode<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     key_dir: JString<'local>,
     host: JString<'local>,
     port: jint,
     package_name: JString<'local>,
+    mode: JString<'local>,
 ) -> jstring {
     let res = (|| -> Result<String, String> {
         let kd = jstr_to_string(&mut env, &key_dir)?;
         let h = jstr_to_string(&mut env, &host)?;
         let pkg = jstr_to_string(&mut env, &package_name)?;
+        let m = jstr_to_string(&mut env, &mode)?;
         let kp = AdbKeyPair::load_or_create(Path::new(&kd))?;
         let mut adb = LoopbackAdbClient::connect(&kp, &h, port as u16, || {})?;
-        let out = adb.launch_in_landscape(&pkg)?;
+        let out = adb.launch_with_compat_mode(&pkg, &m)?;
         Ok(format!("OK: {out}"))
     })();
 

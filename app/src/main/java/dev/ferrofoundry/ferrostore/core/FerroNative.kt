@@ -41,17 +41,25 @@ object FerroNative {
         packageName: String
     ): String
 
-    external fun nativeSetForceLandscape(
+    external fun nativeSetAspectSafeMode(
+        keyDir: String,
+        host: String,
+        port: Int,
+        allowResize: Boolean
+    ): String
+
+    external fun nativeResetDisplayCompat(
         keyDir: String,
         host: String,
         port: Int
     ): String
 
-    external fun nativeLaunchLandscape(
+    external fun nativeLaunchWithCompatMode(
         keyDir: String,
         host: String,
         port: Int,
-        packageName: String
+        packageName: String,
+        mode: String
     ): String
 
     external fun nativeForceStopPackage(
