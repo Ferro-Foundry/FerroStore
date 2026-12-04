@@ -705,12 +705,20 @@ fn classify_tv_compat(name: &str, summary: &str, category: &str, features: &[Str
 // OBTAINIUM MULTI-FORGE TRACKER (GitHub + GitLab + Codeberg + Asset Filter)
 // =============================================================================
 
+#[derive(Default, Deserialize)]
+struct GitHubAuthor {
+    #[serde(default, rename = "type")]
+    author_type: String,
+}
+
 #[derive(Deserialize)]
 struct GitHubRelease {
     #[serde(default)]
     tag_name: String,
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    author: GitHubAuthor,
     #[serde(default)]
     assets: Vec<ReleaseAsset>,
 }
@@ -804,6 +812,12 @@ fn fetch_github_release(
     };
 
     let asset = pick_best_release_asset(&release.assets, supported_abis, &repo.asset_filter)?;
+    let owner = owner_repo.split('/').next().unwrap_or("");
+    let icon_url = if release.author.author_type.eq_ignore_ascii_case("Organization") && !owner.is_empty() {
+        format!("https://github.com/{owner}.png?size=128")
+    } else {
+        String::new()
+    };
     let notes = release
         .body
         .unwrap_or_default()
@@ -828,7 +842,7 @@ fn fetch_github_release(
         download_url: asset.url.clone(),
         sha256: String::new(),
         size_bytes: asset.size,
-        icon_url: String::new(),
+        icon_url,
         compat_tier: repo.compat_tier.clone(),
         abis: detect_abi_label(&asset.name).to_string(),
         min_sdk: 28,

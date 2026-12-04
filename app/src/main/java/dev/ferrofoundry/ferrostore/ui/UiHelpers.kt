@@ -458,7 +458,12 @@ class AppCardAdapter(
         holder.titleView.text = app.name
         holder.subView.text = "${app.source.label} v${app.versionName}"
         holder.summaryView.text = app.summary
-        holder.sizeView.text = formatBytes(app.sizeBytes)
+        val sizeStr = formatBytes(app.sizeBytes)
+        holder.sizeView.text = if (app.compatTier == TvCompatTier.TOUCH_MOUSE) {
+            if (sizeStr.isNotEmpty()) "Tablet/Phone • $sizeStr" else "Tablet/Phone"
+        } else {
+            sizeStr
+        }
 
         when {
             hasUpdate -> {
@@ -486,7 +491,7 @@ class AppCardAdapter(
             }
         }
 
-        iconLoader.load(app.iconUrl, app.name, app.packageName, holder.iconView)
+        iconLoader.load(app.iconUrl, app.name, app.packageName, app.repoName, holder.iconView)
         holder.actionPill.setOnClickListener {
             if (onQuickInstall != null && (inst == null || hasUpdate)) {
                 onQuickInstall.invoke(app)

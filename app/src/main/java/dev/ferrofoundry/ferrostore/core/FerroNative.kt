@@ -41,6 +41,19 @@ object FerroNative {
         packageName: String
     ): String
 
+    external fun nativeSetForceLandscape(
+        keyDir: String,
+        host: String,
+        port: Int
+    ): String
+
+    external fun nativeLaunchLandscape(
+        keyDir: String,
+        host: String,
+        port: Int,
+        packageName: String
+    ): String
+
     external fun nativeForceStopPackage(
         keyDir: String,
         host: String,

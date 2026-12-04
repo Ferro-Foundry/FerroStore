@@ -14,7 +14,7 @@ enum class CatalogSource(val label: String) {
 enum class TvCompatTier(val badge: String, val sortRank: Int) {
     TV_NATIVE("TV Native", 0),
     TV_COMPATIBLE("TV Ready", 1),
-    TOUCH_MOUSE("Mouse / Touch", 2)
+    TOUCH_MOUSE("Phone / Tablet", 2)
 }
 
 data class StoreApp(

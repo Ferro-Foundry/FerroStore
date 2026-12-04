@@ -109,7 +109,7 @@ class MainActivity : Activity() {
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.7.1-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.7.2-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncOnStartup = true)
@@ -722,6 +722,15 @@ class MainActivity : Activity() {
             setTextColor(FerroPalette.TEXT)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
+        header.addView(makeTvButton(this, if (prefs.strictTvFilter) "Catalog: TV Only" else "Catalog: TV + Phone/Tablet", primary = false) {
+            prefs.strictTvFilter = !prefs.strictTvFilter
+            reloadLocalState()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(10) }
+        })
         header.addView(makeTvButton(this, if (syncBusy) "Syncing..." else "Sync Sources", primary = false) {
             syncAllSources()
         })
@@ -758,7 +767,7 @@ class MainActivity : Activity() {
                 clipToOutline = true
                 background = makeGlassSurface(0xFF232938.toInt(), 0xFF171C27.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(14).toFloat())
             }
-            iconLoader.load(featured.iconUrl, featured.name, featured.packageName, heroIcon)
+            iconLoader.load(featured.iconUrl, featured.name, featured.packageName, featured.repoName, heroIcon)
             heroCard.addView(heroIcon)
 
             val heroMeta = LinearLayout(this).apply {
@@ -1187,6 +1196,7 @@ class MainActivity : Activity() {
                 title = app.label,
                 subtitle = "${app.packageName} • v${app.versionName} (${app.versionCode})",
                 actions = listOf(
+                    "Landscape" to { launchAppInLandscape(app.packageName) },
                     "Open" to { tracker.launchApp(app.packageName) },
                     "Stop" to { runRustForceStop(app.packageName) },
                     "Uninstall" to { runRustUninstall(app.packageName) }
@@ -1553,9 +1563,22 @@ class MainActivity : Activity() {
         }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
         })
-        row1.addView(makeTvButton(this, if (prefs.strictTvFilter) "TV Filter: STRICT" else "TV Filter: ALL") {
+        row1.addView(makeTvButton(this, if (prefs.strictTvFilter) "Catalog: TV Only" else "Catalog: TV + Phone/Tablet") {
             prefs.strictTvFilter = !prefs.strictTvFilter
             reloadLocalState()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
+        })
+        row1.addView(makeTvButton(this, if (prefs.forceLandscapeMobileApps) "Force Landscape: ON" else "Force Landscape: OFF") {
+            prefs.forceLandscapeMobileApps = !prefs.forceLandscapeMobileApps
+            if (prefs.forceLandscapeMobileApps) {
+                installWorker.execute {
+                    val res = FerroNative.nativeSetForceLandscape(filesDir.absolutePath, prefs.adbHost, prefs.adbPort)
+                    appendLog(res)
+                    showBanner(res, 0xFF163A24.toInt())
+                }
+            }
+            renderActiveView()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
         })
@@ -1645,7 +1668,7 @@ class MainActivity : Activity() {
             background = makeGlassSurface(0xFF1D2636.toInt(), 0xFF121824.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(16).toFloat())
             scaleType = ImageView.ScaleType.CENTER_CROP
         }
-        iconLoader.load(app.iconUrl, app.name, app.packageName, icon)
+        iconLoader.load(app.iconUrl, app.name, app.packageName, app.repoName, icon)
         top.addView(icon)
 
         val meta = LinearLayout(this).apply {
@@ -1702,6 +1725,9 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
         })
         if (inst != null) {
+            actions.addView(makeTvButton(this, "Launch in Landscape") { launchAppInLandscape(app.packageName) }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
+            })
             actions.addView(makeTvButton(this, "Launch") { tracker.launchApp(app.packageName) }.apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
             })
@@ -1966,6 +1992,10 @@ class MainActivity : Activity() {
                     }
                 )
             }
+            if (res.startsWith("OK:") && prefs.forceLandscapeMobileApps && app.compatTier.name == "TOUCH_MOUSE") {
+                val lsRes = FerroNative.nativeSetForceLandscape(filesDir.absolutePath, prefs.adbHost, prefs.adbPort)
+                appendLog("Phone/Tablet landscape compat -> $lsRes")
+            }
             appendLog("${app.name} -> $res")
             showBanner("${app.name}: $res", if (res.startsWith("OK:")) 0xFF163A24.toInt() else 0xFF4D1A1A.toInt())
             reloadLocalState()
@@ -2004,6 +2034,19 @@ class MainActivity : Activity() {
             appendLog("Uninstall $packageName -> $res")
             showBanner(res, if (res.startsWith("OK:")) 0xFF163A24.toInt() else 0xFF4D1A1A.toInt())
             reloadLocalState()
+        }
+    }
+
+    private fun launchAppInLandscape(packageName: String) {
+        showBanner("Forcing landscape & launching $packageName...", 0xFF1F3A5F.toInt())
+        installWorker.execute {
+            val res = FerroNative.nativeLaunchLandscape(filesDir.absolutePath, prefs.adbHost, prefs.adbPort, packageName)
+            appendLog("Landscape launch $packageName -> $res")
+            if (res.startsWith("OK:")) {
+                showBanner(res, 0xFF163A24.toInt())
+            } else {
+                mainHandler.post { tracker.launchApp(packageName) }
+            }
         }
     }
 

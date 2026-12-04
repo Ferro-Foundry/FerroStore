@@ -156,7 +156,7 @@ impl LoopbackAdbClient {
             device_banner: String::new(),
         };
 
-        client.write_packet(CMD_CNXN, A_VERSION, 256 * 1024, b"host::\0")?;
+        client.write_packet(CMD_CNXN, A_VERSION, 256 * 1024, b"host::\\0")?;
 
         let mut sent_sig = false;
         let mut sent_pub = false;
@@ -167,7 +167,7 @@ impl LoopbackAdbClient {
                 CMD_CNXN => {
                     client.max_data = (pkt.arg1 as usize).clamp(4096, 256 * 1024);
                     client.device_banner = String::from_utf8_lossy(&pkt.payload)
-                        .trim_end_matches('\0')
+                        .trim_end_matches('\\0')
                         .to_string();
                     let _ = client.stream.set_read_timeout(Some(Duration::from_secs(45)));
                     let _ = client.stream.set_write_timeout(Some(Duration::from_secs(45)));
@@ -239,6 +239,47 @@ impl LoopbackAdbClient {
     pub fn force_stop_package(&mut self, pkg: &str) -> Result<String, String> {
         let clean = sanitize_token(pkg)?;
         self.shell(&format!("am force-stop {clean}"))
+    }
+
+    pub fn enable_force_landscape(&mut self) -> Result<String, String> {
+        let _ = self.shell("settings put global force_resizable_activities 1");
+        let _ = self.shell("settings put system accelerometer_rotation 0");
+        let wm_out = self
+            .shell("wm set-ignore-orientation-request true")
+            .unwrap_or_default();
+        if wm_out.to_ascii_lowercase().contains("unknown")
+            || wm_out.to_ascii_lowercase().contains("error")
+        {
+            let _ = self.shell("cmd window set-ignore-orientation-request true");
+        }
+        Ok("Landscape & resizable tablet mode enabled".to_string())
+    }
+
+    pub fn launch_in_landscape(&mut self, pkg: &str) -> Result<String, String> {
+        let clean = sanitize_token(pkg)?;
+        let _ = self.enable_force_landscape();
+        let resolved = self
+            .shell(&format!(
+                "cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {clean}"
+            ))
+            .unwrap_or_default();
+        let component = resolved
+            .lines()
+            .map(str::trim)
+            .find(|l| l.contains('/') && !l.starts_with("priority"))
+            .unwrap_or("");
+        if !component.is_empty() {
+            let start_out = self.shell(&format!(
+                "am start --windowingMode 1 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {component}"
+            ))?;
+            if !start_out.to_ascii_lowercase().contains("error") {
+                return Ok(format!("Launched {clean} in landscape"));
+            }
+        }
+        self.shell(&format!(
+            "monkey -p {clean} -c android.intent.category.LAUNCHER 1"
+        ))?;
+        Ok(format!("Launched {clean} in landscape"))
     }
 
     pub fn install_single_stream<R: Read>(

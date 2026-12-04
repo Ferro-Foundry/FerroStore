@@ -399,3 +399,53 @@ pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeE
     };
     to_jstring(&mut env, &out)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeSetForceLandscape<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    key_dir: JString<'local>,
+    host: JString<'local>,
+    port: jint,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let kd = jstr_to_string(&mut env, &key_dir)?;
+        let h = jstr_to_string(&mut env, &host)?;
+        let kp = AdbKeyPair::load_or_create(Path::new(&kd))?;
+        let mut adb = LoopbackAdbClient::connect(&kp, &h, port as u16, || {})?;
+        let out = adb.enable_force_landscape()?;
+        Ok(format!("OK: {out}"))
+    })();
+
+    let out = match res {
+        Ok(s) => s,
+        Err(e) => format!("ERR: {e}"),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeLaunchLandscape<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    key_dir: JString<'local>,
+    host: JString<'local>,
+    port: jint,
+    package_name: JString<'local>,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let kd = jstr_to_string(&mut env, &key_dir)?;
+        let h = jstr_to_string(&mut env, &host)?;
+        let pkg = jstr_to_string(&mut env, &package_name)?;
+        let kp = AdbKeyPair::load_or_create(Path::new(&kd))?;
+        let mut adb = LoopbackAdbClient::connect(&kp, &h, port as u16, || {})?;
+        let out = adb.launch_in_landscape(&pkg)?;
+        Ok(format!("OK: {out}"))
+    })();
+
+    let out = match res {
+        Ok(s) => s,
+        Err(e) => format!("ERR: {e}"),
+    };
+    to_jstring(&mut env, &out)
+}

@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RadialGradient
@@ -16,9 +15,11 @@ import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
 import android.widget.ImageView
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -26,20 +27,35 @@ class IconLoader(context: Context) {
 
     private val density = context.resources.displayMetrics.density
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val pool = Executors.newFixedThreadPool(3)
+    private val pool = Executors.newFixedThreadPool(4)
+    private val resolvedRepoUrls = ConcurrentHashMap<String, String>()
 
-    private val cache = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
     fun load(url: String, target: ImageView) {
-        load(url, "", "", target)
+        load(url, "", "", "", target)
     }
 
     fun load(url: String, appName: String, packageName: String, target: ImageView) {
-        val cleanUrl = sanitizeIconUrl(url)
-        val fallbackKey = "gen:${appName.trim()}:${packageName.trim()}"
-        val cacheKey = cleanUrl.ifEmpty { fallbackKey }
+        load(url, appName, packageName, "", target)
+    }
+
+    fun load(
+        url: String,
+        appName: String,
+        packageName: String,
+        repoName: String,
+        target: ImageView
+    ) {
+        val directUrl = url.trim().takeIf { it.startsWith("http") }.orEmpty()
+        val cleanRepo = normalizeGitHubRepo(repoName)
+        val cacheKey = when {
+            directUrl.isNotEmpty() -> directUrl
+            cleanRepo.isNotEmpty() -> "repo:$cleanRepo"
+            else -> "gen:${appName.trim()}:${packageName.trim()}"
+        }
 
         target.tag = cacheKey
         cache.get(cacheKey)?.let { cached ->
@@ -50,14 +66,19 @@ class IconLoader(context: Context) {
         val placeholder = getOrCreateGeneratedIcon(appName, packageName)
         target.setImageBitmap(placeholder)
 
-        if (cleanUrl.isEmpty()) {
+        if (directUrl.isEmpty() && cleanRepo.isEmpty()) {
             return
         }
 
         pool.execute {
-            val bmp = downloadBitmap(cleanUrl)
+            val bmp = if (directUrl.isNotEmpty()) {
+                downloadBitmap(directUrl) ?: resolveGitHubRepoIcon(cleanRepo)
+            } else {
+                resolveGitHubRepoIcon(cleanRepo)
+            }
+
             if (bmp != null) {
-                cache.put(cleanUrl, bmp)
+                cache.put(cacheKey, bmp)
                 mainHandler.post {
                     if (target.tag == cacheKey) {
                         target.setImageBitmap(bmp)
@@ -69,28 +90,82 @@ class IconLoader(context: Context) {
 
     fun clear() {
         cache.evictAll()
+        resolvedRepoUrls.clear()
     }
 
     fun shutdown() {
         pool.shutdownNow()
         cache.evictAll()
+        resolvedRepoUrls.clear()
     }
 
-    /**
-     * Rejects blank URLs and GitHub user profile avatars (`https://github.com/<user>.png`)
-     * so developer selfies are replaced with clean typographic app icons.
-     */
-    private fun sanitizeIconUrl(raw: String): String {
-        val trimmed = raw.trim()
-        if (!trimmed.startsWith("http")) return ""
-        val lower = trimmed.lowercase(Locale.US)
-        if (lower.startsWith("https://github.com/") || lower.startsWith("http://github.com/")) {
-            val path = lower.substringAfter("github.com/").substringBefore('?')
-            if (!path.contains('/') && path.endsWith(".png")) {
-                return ""
+    private fun normalizeGitHubRepo(raw: String): String {
+        val t = raw.trim().removePrefix("https://github.com/").removePrefix("github:").trim('/')
+        if (t.isEmpty() || t.startsWith("gitlab:") || t.startsWith("codeberg:") || !t.contains('/')) {
+            return ""
+        }
+        val parts = t.split('/')
+        return if (parts.size >= 2) "${parts[0]}/${parts[1]}" else ""
+    }
+
+    private fun resolveGitHubRepoIcon(ownerRepo: String): Bitmap? {
+        if (ownerRepo.isEmpty()) return null
+
+        resolvedRepoUrls[ownerRepo]?.let { cachedUrl ->
+            return if (cachedUrl == "NONE") null else downloadBitmap(cachedUrl)
+        }
+
+        val owner = ownerRepo.substringBefore('/')
+        val candidates = listOf(
+            "https://raw.githubusercontent.com/$ownerRepo/HEAD/fastlane/metadata/android/en-US/images/icon.png",
+            "https://raw.githubusercontent.com/$ownerRepo/HEAD/metadata/en-US/images/icon.png",
+            "https://raw.githubusercontent.com/$ownerRepo/HEAD/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+            "https://raw.githubusercontent.com/$ownerRepo/HEAD/app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+            "https://raw.githubusercontent.com/$ownerRepo/HEAD/smarttubetv/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+            "https://raw.githubusercontent.com/$ownerRepo/HEAD/assets/icon.png",
+            "https://raw.githubusercontent.com/$ownerRepo/HEAD/icon.png"
+        )
+
+        for (candidate in candidates) {
+            val bmp = downloadBitmap(candidate)
+            if (bmp != null) {
+                resolvedRepoUrls[ownerRepo] = candidate
+                return bmp
             }
         }
-        return trimmed
+
+        // Fallback: if the repo owner is a GitHub Organization (e.g. NuvioMedia, jellyfin, localsend, microg),
+        // use the Organization logo; if it's a personal User account (selfie), keep typographic squircle.
+        if (isGitHubOrganization(owner)) {
+            val orgAvatar = "https://github.com/$owner.png?size=128"
+            val bmp = downloadBitmap(orgAvatar)
+            if (bmp != null) {
+                resolvedRepoUrls[ownerRepo] = orgAvatar
+                return bmp
+            }
+        }
+
+        resolvedRepoUrls[ownerRepo] = "NONE"
+        return null
+    }
+
+    private fun isGitHubOrganization(owner: String): Boolean {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("https://api.github.com/users/$owner").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 6000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "FerroStoreTV/0.7")
+            }
+            if (conn.responseCode !in 200..299) return false
+            val json = conn.inputStream.bufferedReader().use { it.readText() }
+            JSONObject(json).optString("type").equals("Organization", ignoreCase = true)
+        } catch (_: Throwable) {
+            false
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     private fun getOrCreateGeneratedIcon(appName: String, packageName: String): Bitmap {
@@ -111,8 +186,8 @@ class IconLoader(context: Context) {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 7000
-                readTimeout = 10000
+                connectTimeout = 6000
+                readTimeout = 8000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "FerroStoreTV/0.7")
             }
@@ -141,16 +216,15 @@ class IconLoader(context: Context) {
     }
 
     companion object {
-        // Curated dark-glass icon gradients (Top -> Bottom) matching the Aerial Views aesthetic
         private val PALETTES = arrayOf(
-            intArrayOf(0xFF2D4150.toInt(), 0xFF17232C.toInt()), // Teal Slate (Aerial Views)
-            intArrayOf(0xFF2B3552.toInt(), 0xFF151B2B.toInt()), // Indigo Midnight
-            intArrayOf(0xFF234039.toInt(), 0xFF12221E.toInt()), // Deep Emerald
-            intArrayOf(0xFF3E2B4A.toInt(), 0xFF201526.toInt()), // Plum Glass
-            intArrayOf(0xFF243B52.toInt(), 0xFF121F2C.toInt()), // Cobalt Steel
-            intArrayOf(0xFF473525.toInt(), 0xFF241B12.toInt()), // Warm Bronze
-            intArrayOf(0xFF322A4D.toInt(), 0xFF191529.toInt()), // Violet Dusk
-            intArrayOf(0xFF284247.toInt(), 0xFF142226.toInt())  // Deep Cyan Slate
+            intArrayOf(0xFF2D4150.toInt(), 0xFF17232C.toInt()),
+            intArrayOf(0xFF2B3552.toInt(), 0xFF151B2B.toInt()),
+            intArrayOf(0xFF234039.toInt(), 0xFF12221E.toInt()),
+            intArrayOf(0xFF3E2B4A.toInt(), 0xFF201526.toInt()),
+            intArrayOf(0xFF243B52.toInt(), 0xFF121F2C.toInt()),
+            intArrayOf(0xFF473525.toInt(), 0xFF241B12.toInt()),
+            intArrayOf(0xFF322A4D.toInt(), 0xFF191529.toInt()),
+            intArrayOf(0xFF284247.toInt(), 0xFF142226.toInt())
         )
 
         fun renderTypographicAppIcon(appName: String, seed: String, sizePx: Int): Bitmap {
@@ -166,13 +240,11 @@ class IconLoader(context: Context) {
             }
             val colors = PALETTES[paletteIdx]
 
-            // 1. Rich vertical dark-glass gradient fill
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(0f, 0f, 0f, h, colors[0], colors[1], Shader.TileMode.CLAMP)
             }
             canvas.drawRect(0f, 0f, w, h, bgPaint)
 
-            // 2. Subtle top-left liquid-glass sheen
             val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
                     w * 0.25f,
@@ -185,7 +257,6 @@ class IconLoader(context: Context) {
             }
             canvas.drawRect(0f, 0f, w, h, sheenPaint)
 
-            // 3. Crisp 2-line typographic title (e.g., "Aerial" / "Views") or bold monogram
             val lines = extractIconLines(appName)
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFFF4F7FB.toInt()
@@ -230,7 +301,6 @@ class IconLoader(context: Context) {
                 canvas.drawText(single, w * 0.50f, baselineY, textPaint)
             }
 
-            // 4. Subtle inner glass rim highlight
             val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = (w * 0.018f).coerceAtLeast(1.5f)
@@ -251,12 +321,9 @@ class IconLoader(context: Context) {
 
             val words = cleaned.split(Regex("[\\s._-]+")).filter { it.isNotBlank() }
             if (words.size >= 2) {
-                val w1 = words[0].take(9)
-                val w2 = words[1].take(9)
-                return listOf(w1, w2)
+                return listOf(words[0].take(9), words[1].take(9))
             }
             val single = words.firstOrNull().orEmpty()
-            // Split CamelCase words like "SmartTube" -> ["Smart", "Tube"] or "LocalSend" -> ["Local", "Send"]
             val camelParts = single.split(Regex("(?<=[a-z])(?=[A-Z])")).filter { it.isNotBlank() }
             if (camelParts.size >= 2) {
                 return listOf(camelParts[0].take(9), camelParts[1].take(9))
@@ -264,7 +331,6 @@ class IconLoader(context: Context) {
             if (single.length <= 8) {
                 return listOf(single)
             }
-            // Crisp 3-letter monogram for long single-word names (e.g., "Obtainium" -> "OBT")
             return listOf(single.take(3).uppercase(Locale.US))
         }
     }

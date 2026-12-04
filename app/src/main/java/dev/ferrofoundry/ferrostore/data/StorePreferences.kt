@@ -15,8 +15,12 @@ class StorePreferences(context: Context) {
         set(value) = prefs.edit().putInt("adb_port", value.coerceIn(1, 65535)).apply()
 
     var strictTvFilter: Boolean
-        get() = prefs.getBoolean("strict_tv_filter", true)
+        get() = prefs.getBoolean("strict_tv_filter", false)
         set(value) = prefs.edit().putBoolean("strict_tv_filter", value).apply()
+
+    var forceLandscapeMobileApps: Boolean
+        get() = prefs.getBoolean("force_landscape_mobile", true)
+        set(value) = prefs.edit().putBoolean("force_landscape_mobile", value).apply()
 
     var auroraDispenserUrl: String
         get() = prefs.getString("aurora_dispenser_url", "https://auroraoss.com/api/auth")
