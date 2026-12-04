@@ -1238,7 +1238,7 @@ class MainActivity : Activity() {
             setTextColor(FerroPalette.MUTED)
         })
         topRow.addView(textCol)
-        for ((label, handler) in listOf(
+        for ((label, handler) in listOf<Pair<String, () -> Unit>>(
             "Open" to { tracker.launchApp(app.packageName) },
             "Stop" to { runRustForceStop(app.packageName) },
             "Uninstall" to { runRustUninstall(app.packageName) }
