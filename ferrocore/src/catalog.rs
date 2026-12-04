@@ -111,10 +111,9 @@ pub fn fetch_fdroid_repo_streaming(
             format!("{repo_name} (mirror)")
         };
         let index_v2_url = format!("{clean_base}/index-v2.json");
-        let mut v2_err_msg = String::new();
         on_status(&format!("Syncing {label}..."));
 
-        match agent
+        let v2_err_msg = match agent
             .get(&index_v2_url)
             .set("Accept", "application/json")
             .call()
@@ -137,16 +136,16 @@ pub fn fetch_fdroid_repo_streaming(
                         return Ok(out);
                     }
                     Err(v2_err) => {
-                        v2_err_msg = format!("index-v2 parse error: {v2_err}");
                         on_status(&format!("{label}: falling back to index-v1..."));
+                        format!("index-v2 parse error: {v2_err}")
                     }
                 }
             }
             Err(http_err) => {
-                v2_err_msg = format!("{http_err}");
                 on_status(&format!("{label}: trying index-v1..."));
+                format!("{http_err}")
             }
-        }
+        };
 
         match fetch_fdroid_v1_jar(repo_name, clean_base, sdk_int, supported_abis, &mut on_status) {
             Ok(apps) => return Ok(apps),
