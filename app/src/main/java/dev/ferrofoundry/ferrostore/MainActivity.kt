@@ -108,7 +108,7 @@ class MainActivity : Activity() {
         profile = DeviceProfile.detect()
         prefs = StorePreferences(applicationContext)
         db = CatalogDatabase(applicationContext)
-        if (prefs.playProfileVersion < 3) {
+        if (prefs.playProfileVersion < 4) {
             db.purgeRemoteSearchCaches()
             prefs.playAuthEmail = ""
             prefs.playAuthToken = ""
@@ -118,13 +118,13 @@ class MainActivity : Activity() {
             prefs.playDfeCookie = ""
             prefs.playAuthMode = "NONE"
             prefs.playPromptDone = false
-            prefs.playProfileVersion = 3
+            prefs.playProfileVersion = 4
         }
         tracker = InstalledAppsTracker(applicationContext)
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.7.7-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.7.8-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncOnStartup = true)
@@ -1169,8 +1169,17 @@ class MainActivity : Activity() {
             clipToPadding = false
         }
 
+        fun searchIdleSubtitle(): String {
+            return if (prefs.playAuthToken.isNotBlank()) {
+                val acct = prefs.playAuthEmail.ifBlank { prefs.playAuthMode }
+                "Play Store: $acct • Searching F-Droid, Obtainium, Verified APK & Play as you type"
+            } else {
+                "Play Store: Not connected (open Sources to connect) • Searching local & Verified APK"
+            }
+        }
+
         val searchSubView = TextView(this).apply {
-            text = "Searching F-Droid, IzzyOnDroid, Obtainium, Verified APK & Play Store as you type"
+            text = searchIdleSubtitle()
             textSize = 12f
             typeface = FerroType.BODY
             setTextColor(FerroPalette.MUTED)
@@ -1296,7 +1305,11 @@ class MainActivity : Activity() {
                     mainHandler.post {
                         if (searchGeneration.get() == gen || moveFocus) {
                             gridAdapter.submit(combined, installedMap)
-                            searchSubView.text = "Showing ${combined.size} results across all sources • Press Down to browse"
+                            searchSubView.text = if (prefs.playAuthToken.isNotBlank()) {
+                                "Showing ${combined.size} results (${playApps.size} Play, ${verifiedApps.size} Verified) • Press Down to browse"
+                            } else {
+                                "Showing ${combined.size} results across sources • Press Down to browse"
+                            }
                             if (moveFocus) {
                                 grid.post { grid.getChildAt(0)?.requestFocus() ?: grid.requestFocus() }
                             }
@@ -1316,7 +1329,7 @@ class MainActivity : Activity() {
                     if (searchGeneration.get() == gen) {
                         gridAdapter.submit(res, installedMap)
                         searchSubView.text = if (q.isEmpty()) {
-                            "Searching F-Droid, IzzyOnDroid, Obtainium, Verified APK & Play Store as you type"
+                            searchIdleSubtitle()
                         } else if (q.length >= 2) {
                             "Showing ${res.size} local matches • fetching store APKs..."
                         } else {

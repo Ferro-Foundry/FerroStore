@@ -98,32 +98,32 @@ fn build_aurora_device_properties(model: &str, sdk_int: i32, supported_abis: &[S
             supported_abis.join(",")
         };
         return serde_json::json!({
-            "UserReadableName": format!("FerroStore TV ({model})"),
-            "Build.HARDWARE": "sabrina",
-            "Build.RADIO": "unknown",
-            "Build.BOOTLOADER": "sabrina-1.0",
-            "Build.BRAND": "google",
-            "Build.DEVICE": "sabrina",
-            "Build.MODEL": "Chromecast",
-            "Build.MANUFACTURER": "Google",
-            "Build.PRODUCT": "sabrina",
-            "Build.ID": "STTE.220920.016.H1",
+            "UserReadableName": format!("FerroStore ({model} 32-bit)"),
+            "Build.HARDWARE": "qcom",
+            "Build.RADIO": "M8953",
+            "Build.BOOTLOADER": "0xC000",
+            "Build.BRAND": "motorola",
+            "Build.DEVICE": "sanders",
+            "Build.MODEL": "Moto G (5S) Plus",
+            "Build.MANUFACTURER": "motorola",
+            "Build.PRODUCT": "sanders_retail",
+            "Build.ID": "TP1A.220624.014",
             "Build.TAGS": "release-keys",
             "Build.TYPE": "user",
-            "Build.FINGERPRINT": "google/sabrina/sabrina:12/STTE.220920.016.H1/9217492:user/release-keys",
-            "Build.DISPLAY": "STTE.220920.016.H1",
-            "Build.VERSION.RELEASE": "12",
-            "Build.VERSION.SDK_INT": "31",
-            "GSF.version": "224414037",
-            "Vending.version": "83311710",
-            "Vending.versionString": "33.1.17-21 [0] [PR] 486283539",
-            "Screen.Density": "320",
-            "Screen.Width": "1920",
-            "Screen.Height": "1080",
-            "Screen.Layout": "3",
+            "Build.FINGERPRINT": "motorola/sanders_retail/sanders:13/TP1A.220624.014/5e7a:user/release-keys",
+            "Build.DISPLAY": "TP1A.220624.014",
+            "Build.VERSION.RELEASE": "13",
+            "Build.VERSION.SDK_INT": "33",
+            "GSF.version": "240812037",
+            "Vending.version": "84022636",
+            "Vending.versionString": "40.2.26-31 [0] [PR] 616849621",
+            "Screen.Density": "480",
+            "Screen.Width": "1080",
+            "Screen.Height": "1920",
+            "Screen.Layout": "2",
             "Platforms": platforms,
-            "SharedLibraries": "android.test.base,com.google.android.gms",
-            "Features": "android.hardware.type.television,android.software.leanback,android.hardware.wifi",
+            "SharedLibraries": "android.test.base,org.apache.http.legacy,com.google.android.gms",
+            "Features": "android.hardware.touchscreen,android.hardware.touchscreen.multitouch,android.hardware.wifi,android.hardware.bluetooth,android.hardware.camera,android.hardware.location,android.hardware.screen.portrait,android.hardware.screen.landscape,android.software.webview,android.hardware.faketouch",
             "Locales": "en_US,en_IN",
             "GL.Version": "196610",
             "GL.Extensions": "GL_OES_EGL_image,GL_OES_compressed_ETC1_RGB8_texture,GL_OES_depth24",
@@ -213,34 +213,53 @@ pub fn acquire_aurora_session(
         .user_agent("com.aurora.store-4.6.4-72")
         .build();
 
-    let resp = match agent
-        .post(url)
-        .set("Content-Type", "application/json; charset=utf-8")
-        .set("Accept", "application/json")
-        .send_string(&payload)
-    {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, r)) => {
-            let body_snippet: String = r
-                .into_string()
-                .unwrap_or_default()
-                .trim()
-                .chars()
-                .take(120)
-                .collect();
-            // Some self-hosted Aurora dispensers accept GET /api/auth with default profile
+    let mut resp_opt: Option<ureq::Response> = None;
+    let mut err_msg = String::new();
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(650 * attempt as u64));
+        }
+        match agent
+            .post(url)
+            .set("Content-Type", "application/json; charset=utf-8")
+            .set("Accept", "application/json")
+            .send_string(&payload)
+        {
+            Ok(r) => {
+                resp_opt = Some(r);
+                break;
+            }
+            Err(ureq::Error::Status(code, r)) => {
+                let body_snippet: String = r
+                    .into_string()
+                    .unwrap_or_default()
+                    .trim()
+                    .chars()
+                    .take(120)
+                    .collect();
+                err_msg = format!(
+                    "Aurora dispenser HTTP {code} ({body_snippet}) — try a custom dispenser URL or sign in with your Google Account"
+                );
+                if matches!(code, 500 | 502 | 503 | 504) {
+                    continue;
+                }
+                break;
+            }
+            Err(e) => {
+                err_msg = format!(
+                    "Aurora dispenser unreachable ({e}) — check network or sign in with your Google Account"
+                );
+            }
+        }
+    }
+    let resp = match resp_opt {
+        Some(r) => r,
+        None => {
             if let Ok(get_resp) = agent.get(url).set("Accept", "application/json").call() {
                 get_resp
             } else {
-                return Err(format!(
-                    "Aurora dispenser HTTP {code} ({body_snippet}) — try a custom dispenser URL or sign in with your Google Account"
-                ));
+                return Err(err_msg);
             }
-        }
-        Err(e) => {
-            return Err(format!(
-                "Aurora dispenser unreachable ({e}) — check network or sign in with your Google Account"
-            ));
         }
     };
 
@@ -384,9 +403,9 @@ fn apply_fdfe_headers(
         };
         (
             format!(
-                "Android-FDFE/1.0 (api=3,versionCode=83311710,sdk=31,device=sabrina,hardware=sabrina,product=sabrina,platformVersionRelease=12,model=Chromecast,buildId=STTE.220920.016.H1,isWideScreen=1,supportedAbis={abis})"
+                "Android-FDFE/1.0 (api=3,versionCode=84022636,sdk=33,device=sanders,hardware=qcom,product=sanders_retail,platformVersionRelease=13,model=Moto G (5S) Plus,buildId=TP1A.220624.014,isWideScreen=0,supportedAbis={abis})"
             ),
-            "540",
+            "360",
         )
     } else {
         let effective_sdk = sdk_int.max(33);
@@ -635,7 +654,13 @@ pub fn play_search(
     }
 
     if docs.is_empty() {
-        if let Ok(web_pkgs) = play_web_search_packages(&agent, q) {
+        if let Ok(mut web_pkgs) = play_web_search_packages(&agent, q) {
+            if !is_arm64_device(supported_abis)
+                && q.to_ascii_lowercase().contains("instagram")
+                && !web_pkgs.iter().any(|p| p == "com.instagram.lite")
+            {
+                web_pkgs.insert(0, "com.instagram.lite".to_string());
+            }
             if !web_pkgs.is_empty() {
                 match fetch_play_bulk_details(&agent, &ctx, &web_pkgs, sdk_int, supported_abis) {
                     Ok(bulk) if !bulk.is_empty() => docs = bulk,

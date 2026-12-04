@@ -1236,6 +1236,14 @@ struct ApFile {
     path_alt: String,
     #[serde(default)]
     malware: Option<ApMalware>,
+    #[serde(default)]
+    hardware: Option<ApHardware>,
+}
+
+#[derive(Deserialize)]
+struct ApHardware {
+    #[serde(default, deserialize_with = "de_vec_or_null")]
+    cpus: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1418,12 +1426,46 @@ fn classify_aptoide_compat(name: &str, pkg: &str, cleaned_desc: &str) -> &'stati
     }
 }
 
+fn normalize_cpu_abi(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+        "armeabi-v7" | "armv7" | "armeabi-v7a" => "armeabi-v7a".to_string(),
+        "arm64-v8a" | "aarch64" | "arm64" => "arm64-v8a".to_string(),
+        "x86-64" | "amd64" => "x86_64".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn check_hardware_cpus_compatible(
+    cpus: &[String],
+    supported_abis: &[String],
+    package_name: &str,
+) -> Result<(), String> {
+    if cpus.is_empty() || supported_abis.is_empty() {
+        return Ok(());
+    }
+    let norm_sup: Vec<String> = supported_abis.iter().map(|s| normalize_cpu_abi(s)).collect();
+    let matches = cpus
+        .iter()
+        .map(|c| normalize_cpu_abi(c))
+        .any(|c| c == "universal" || c == "all" || norm_sup.iter().any(|s| s == &c));
+    if matches {
+        Ok(())
+    } else {
+        Err(format!(
+            "Verified APK for {package_name} requires [{}] (no compatible {} build)",
+            cpus.join(", "),
+            supported_abis.join(", ")
+        ))
+    }
+}
+
 fn ap_app_to_store_dto(
     item: ApApp,
     supported_abis: &[String],
     abis_label: &str,
     now_ms: i64,
     require_trusted: bool,
+    require_compat: bool,
 ) -> Result<(StoreAppDto, Vec<String>, bool, i64, i64, Vec<AptoideSplitEntry>, i64), String> {
     if item.package.is_empty() || item.name.is_empty() {
         return Err("Missing package metadata".to_string());
@@ -1448,6 +1490,11 @@ fn ap_app_to_store_dto(
         return Err("APK failed Trusted malware check".to_string());
     }
 
+    let hw_cpus = file.hardware.map(|h| h.cpus).unwrap_or_default();
+    if require_compat {
+        check_hardware_cpus_compatible(&hw_cpus, supported_abis, &item.package)?;
+    }
+
     let official_store = item
         .store
         .as_ref()
@@ -1457,8 +1504,10 @@ fn ap_app_to_store_dto(
     let (splits, split_bytes) = if let Some(aab) = item.aab.as_ref() {
         if aab.splits.is_empty() {
             (Vec::new(), 0)
-        } else {
+        } else if require_compat {
             select_aptoide_splits(aab, supported_abis, &item.package)?
+        } else {
+            select_aptoide_splits(aab, supported_abis, &item.package).unwrap_or((Vec::new(), 0))
         }
     } else {
         (Vec::new(), 0)
@@ -1480,6 +1529,11 @@ fn ap_app_to_store_dto(
         base_size.max(0).saturating_add(split_bytes)
     };
     let vercode = file.vercode.max(1);
+    let display_abis = if !hw_cpus.is_empty() {
+        hw_cpus.join(", ")
+    } else {
+        abis_label.to_string()
+    };
 
     let dto = StoreAppDto {
         package_name: item.package,
@@ -1504,16 +1558,17 @@ fn ap_app_to_store_dto(
         size_bytes: total_size,
         icon_url: item.icon,
         compat_tier: compat_tier.to_string(),
-        abis: abis_label.to_string(),
+        abis: display_abis,
         min_sdk: 21,
         updated_epoch_ms: now_ms,
     };
     Ok((dto, urls, official_store, downloads, vercode, splits, base_size))
 }
 
-pub fn fetch_aptoide_meta_bundle(
+fn fetch_aptoide_meta_internal(
     package_name: &str,
     supported_abis: &[String],
+    require_compat: bool,
 ) -> Result<AptoideInstallBundle, String> {
     let encoded = percent_encode_query(package_name.trim());
     let url = format!("https://ws75.aptoide.com/api/7/app/getMeta?package_name={encoded}&aab=1");
@@ -1544,7 +1599,7 @@ pub fn fetch_aptoide_meta_bundle(
         supported_abis.join(", ")
     };
     let (app, base_urls, _official, _dl, _vc, splits, base_size) =
-        ap_app_to_store_dto(item, supported_abis, &abis_label, now_ms, false)?;
+        ap_app_to_store_dto(item, supported_abis, &abis_label, now_ms, false, require_compat)?;
     let base_sha256 = app.sha256.clone();
     Ok(AptoideInstallBundle {
         app,
@@ -1555,11 +1610,18 @@ pub fn fetch_aptoide_meta_bundle(
     })
 }
 
+pub fn fetch_aptoide_meta_bundle(
+    package_name: &str,
+    supported_abis: &[String],
+) -> Result<AptoideInstallBundle, String> {
+    fetch_aptoide_meta_internal(package_name, supported_abis, true)
+}
+
 pub fn fetch_aptoide_details(
     package_name: &str,
     supported_abis: &[String],
 ) -> Result<StoreAppDto, String> {
-    match fetch_aptoide_meta_bundle(package_name, supported_abis) {
+    match fetch_aptoide_meta_internal(package_name, supported_abis, false) {
         Ok(b) => Ok(b.app),
         Err(e) => Err(e),
     }
@@ -1616,7 +1678,7 @@ pub fn search_aptoide_trusted(query: &str, supported_abis: &[String]) -> Result<
     for item in list {
         let exact_pkg = q_is_pkg && item.package.eq_ignore_ascii_case(q);
         let Ok((dto, _urls, official_store, downloads, vercode, _splits, _base_sz)) =
-            ap_app_to_store_dto(item, supported_abis, &abis_label, now_ms, true)
+            ap_app_to_store_dto(item, supported_abis, &abis_label, now_ms, true, false)
         else {
             continue;
         };
