@@ -152,7 +152,7 @@ class MainActivity : Activity() {
 
     private fun cleanDisplayText(raw: String): String {
         if (raw.isBlank()) return ""
-        var s = raw.replace("\r\n", "\n").replace('\r', "\n")
+        var s = raw.replace("\r\n", "\n").replace('\r', '\n')
         val replacements = listOf(
             "<br>" to "\n", "<br/>" to "\n", "<br />" to "\n",
             "</p>" to "\n\n", "</div>" to "\n",
