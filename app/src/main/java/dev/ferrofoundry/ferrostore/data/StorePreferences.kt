@@ -50,4 +50,32 @@ class StorePreferences(context: Context) {
     var playProfileVersion: Int
         get() = prefs.getInt("play_profile_version", 1)
         set(value) = prefs.edit().putInt("play_profile_version", value).apply()
+
+    var playCheckinToken: String
+        get() = prefs.getString("play_checkin_token", "") ?: ""
+        set(value) = prefs.edit().putString("play_checkin_token", value).apply()
+
+    var playConfigToken: String
+        get() = prefs.getString("play_config_token", "") ?: ""
+        set(value) = prefs.edit().putString("play_config_token", value).apply()
+
+    var playDfeCookie: String
+        get() = prefs.getString("play_dfe_cookie", "") ?: ""
+        set(value) = prefs.edit().putString("play_dfe_cookie", value).apply()
+
+    var playPromptDone: Boolean
+        get() = prefs.getBoolean("play_prompt_done", false)
+        set(value) = prefs.edit().putBoolean("play_prompt_done", value).apply()
+
+    fun playSessionJson(): String {
+        val tok = playAuthToken.trim()
+        if (tok.isEmpty()) return ""
+        return org.json.JSONObject().apply {
+            put("authToken", tok)
+            put("gsfId", playGsfId.trim())
+            put("deviceCheckinToken", playCheckinToken.trim())
+            put("deviceConfigToken", playConfigToken.trim())
+            put("dfeCookie", playDfeCookie.trim())
+        }.toString()
+    }
 }

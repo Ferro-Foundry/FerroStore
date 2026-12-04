@@ -5,8 +5,8 @@ mod playstore;
 
 use crate::adb::{AdbKeyPair, LoopbackAdbClient};
 use crate::catalog::{
-    fetch_fdroid_repo_streaming, fetch_multiforge_releases, parse_obtainium_export_json,
-    search_aptoide_trusted, TrackedRepoInput,
+    fetch_aptoide_details, fetch_fdroid_repo_streaming, fetch_multiforge_releases,
+    parse_obtainium_export_json, search_aptoide_trusted, TrackedRepoInput,
 };
 use crate::playstore::{
     acquire_aurora_session, play_download_and_install, play_fetch_details, play_search,
@@ -516,6 +516,73 @@ pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeL
         let kp = AdbKeyPair::load_or_create(Path::new(&kd))?;
         let mut adb = LoopbackAdbClient::connect(&kp, &h, port as u16, || {})?;
         let out = adb.launch_with_compat_mode(&pkg, &m)?;
+        Ok(format!("OK: {out}"))
+    })();
+
+    let out = match res {
+        Ok(s) => s,
+        Err(e) => format!("ERR: {e}"),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeFetchVerifiedDetails<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    package_name: JString<'local>,
+    abis_csv: JString<'local>,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let pkg = jstr_to_string(&mut env, &package_name)?;
+        let abis = parse_abis(&jstr_to_string(&mut env, &abis_csv)?);
+        let app = fetch_aptoide_details(&pkg, &abis)?;
+        serde_json::to_string(&app).map_err(|e| format!("JSON encode failed: {e}"))
+    })();
+
+    let out = match res {
+        Ok(json) => json,
+        Err(e) => format!("ERR: {e}"),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeInstallVerifiedApp<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    key_dir: JString<'local>,
+    host: JString<'local>,
+    port: jint,
+    package_name: JString<'local>,
+    fallback_url: JString<'local>,
+    fallback_sha256: JString<'local>,
+    fallback_size: jlong,
+    abis_csv: JString<'local>,
+    cache_dir: JString<'local>,
+    callback: JObject<'local>,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let kd = jstr_to_string(&mut env, &key_dir)?;
+        let h = jstr_to_string(&mut env, &host)?;
+        let pkg = jstr_to_string(&mut env, &package_name)?;
+        let fb_url = jstr_to_string(&mut env, &fallback_url)?;
+        let fb_sha = jstr_to_string(&mut env, &fallback_sha256)?;
+        let abis = parse_abis(&jstr_to_string(&mut env, &abis_csv)?);
+        let cd = jstr_to_string(&mut env, &cache_dir)?;
+
+        let out = installer::install_verified_app(
+            Path::new(&kd),
+            &h,
+            port as u16,
+            &pkg,
+            &fb_url,
+            &fb_sha,
+            fallback_size,
+            &abis,
+            Path::new(&cd),
+            |msg, cur, tot| emit_progress(&mut env, &callback, msg, cur, tot),
+        )?;
         Ok(format!("OK: {out}"))
     })();
 

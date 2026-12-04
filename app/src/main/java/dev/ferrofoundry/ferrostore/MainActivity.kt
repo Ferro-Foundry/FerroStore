@@ -108,19 +108,23 @@ class MainActivity : Activity() {
         profile = DeviceProfile.detect()
         prefs = StorePreferences(applicationContext)
         db = CatalogDatabase(applicationContext)
-        if (prefs.playProfileVersion < 2) {
+        if (prefs.playProfileVersion < 3) {
             db.purgeRemoteSearchCaches()
-            if (prefs.playAuthMode == "AURORA_ANON") {
-                prefs.playAuthToken = ""
-                prefs.playGsfId = ""
-            }
-            prefs.playProfileVersion = 2
+            prefs.playAuthEmail = ""
+            prefs.playAuthToken = ""
+            prefs.playGsfId = ""
+            prefs.playCheckinToken = ""
+            prefs.playConfigToken = ""
+            prefs.playDfeCookie = ""
+            prefs.playAuthMode = "NONE"
+            prefs.playPromptDone = false
+            prefs.playProfileVersion = 3
         }
         tracker = InstalledAppsTracker(applicationContext)
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.7.6-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.7.7-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncOnStartup = true)
@@ -415,13 +419,45 @@ class MainActivity : Activity() {
         return outerStack
     }
 
+    private fun applyPlaySessionJson(
+        rawJson: String,
+        mode: String,
+        fallbackGsf: String = microGBridge.readGsfIdHex()
+    ): String {
+        val obj = JSONObject(rawJson)
+        val email = obj.optString("email", if (mode == "ANONYMOUS") "anonymous@aurora" else "google-account")
+        prefs.playAuthEmail = email
+        prefs.playAuthToken = obj.optString("authToken")
+        prefs.playGsfId = obj.optString("gsfId").ifBlank { fallbackGsf }
+        prefs.playCheckinToken = obj.optString("deviceCheckinToken")
+        prefs.playConfigToken = obj.optString("deviceConfigToken")
+        prefs.playDfeCookie = obj.optString("dfeCookie")
+        prefs.playAuthMode = mode
+        prefs.playPromptDone = true
+        return email
+    }
+
+    private fun clearPlaySession() {
+        prefs.playAuthEmail = ""
+        prefs.playAuthToken = ""
+        prefs.playGsfId = ""
+        prefs.playCheckinToken = ""
+        prefs.playConfigToken = ""
+        prefs.playDfeCookie = ""
+        prefs.playAuthMode = "NONE"
+    }
+
     private fun dismissPlayAuthModal() {
         pendingPostAuthAction = null
         authModalOverlay.removeAllViews()
         authModalOverlay.visibility = View.GONE
+        if (::contentHost.isInitialized) {
+            contentHost.requestFocus()
+        }
     }
 
     private fun showPlayAuthModal(subtitleReason: String, onAuthenticated: () -> Unit) {
+        prefs.playPromptDone = true
         pendingPostAuthAction = onAuthenticated
         val mg = microGBridge.inspect()
 
@@ -508,8 +544,8 @@ class MainActivity : Activity() {
         }
 
         // Option 1: Anonymous Aurora Session (1-Click)
-        val anonBtn = makeTvButton(this, "Continue Anonymously (No Login)", primary = true) {
-            setModalStatus("Acquiring anonymous Android TV Play session...", 0xFF1F3A5F.toInt())
+        val anonBtn = makeTvButton(this, "Connect Anonymously (Recommended)", primary = true) {
+            setModalStatus("Acquiring anonymous Play Store session (like Aurora Store)...", 0xFF1F3A5F.toInt())
             syncWorker.execute {
                 val raw = FerroNative.nativeAcquireAuroraSession(
                     prefs.auroraDispenserUrl,
@@ -521,14 +557,9 @@ class MainActivity : Activity() {
                     appendLog("Anonymous dispenser error: $raw")
                     setModalStatus(raw, 0xFF4D1A1A.toInt())
                 } else {
-                    val obj = JSONObject(raw)
-                    val email = obj.optString("email", "anonymous@aurora")
-                    prefs.playAuthEmail = email
-                    prefs.playAuthToken = obj.optString("authToken")
-                    prefs.playGsfId = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
-                    prefs.playAuthMode = "ANONYMOUS"
+                    val email = applyPlaySessionJson(raw, "ANONYMOUS")
                     appendLog("Anonymous Play session active: $email")
-                    showBanner("Anonymous Play session active: $email", 0xFF163A24.toInt())
+                    showBanner("Connected to Play Store anonymously: $email", 0xFF163A24.toInt())
                     completeAuthAndResume()
                 }
             }
@@ -567,16 +598,26 @@ class MainActivity : Activity() {
                 when (val outcome = microGBridge.fetchMicroGPlayToken(this@MainActivity)) {
                     is MicroGTokenOutcome.Success -> {
                         val gsf = microGBridge.readGsfIdHex()
-                        val finalTok = if (outcome.token.startsWith("aas_et/")) {
+                        if (outcome.token.startsWith("aas_et/")) {
                             val ex = FerroNative.nativeExchangeGoogleToken(outcome.email, outcome.token, gsf, profile.sdkInt)
-                            if (!ex.startsWith("ERR:")) JSONObject(ex).optString("authToken", outcome.token) else outcome.token
+                            if (!ex.startsWith("ERR:")) {
+                                applyPlaySessionJson(ex, "GOOGLE_ACCOUNT", gsf)
+                            } else {
+                                clearPlaySession()
+                                prefs.playAuthEmail = outcome.email
+                                prefs.playAuthToken = outcome.token
+                                prefs.playGsfId = gsf
+                                prefs.playAuthMode = "GOOGLE_ACCOUNT"
+                                prefs.playPromptDone = true
+                            }
                         } else {
-                            outcome.token
+                            clearPlaySession()
+                            prefs.playAuthEmail = outcome.email
+                            prefs.playAuthToken = outcome.token
+                            prefs.playGsfId = gsf
+                            prefs.playAuthMode = "GOOGLE_ACCOUNT"
+                            prefs.playPromptDone = true
                         }
-                        prefs.playAuthEmail = outcome.email
-                        prefs.playAuthToken = finalTok
-                        prefs.playGsfId = gsf
-                        prefs.playAuthMode = "GOOGLE_ACCOUNT"
                         appendLog("Google Account Play session active: ${outcome.email}")
                         showBanner("Google Account Play session active: ${outcome.email}", 0xFF163A24.toInt())
                         completeAuthAndResume()
@@ -628,12 +669,7 @@ class MainActivity : Activity() {
                 if (raw.startsWith("ERR:")) {
                     setModalStatus(raw, 0xFF4D1A1A.toInt())
                 } else {
-                    val obj = JSONObject(raw)
-                    val email = obj.optString("email", "google-account")
-                    prefs.playAuthEmail = email
-                    prefs.playAuthToken = obj.optString("authToken")
-                    prefs.playGsfId = gsf
-                    prefs.playAuthMode = "GOOGLE_ACCOUNT"
+                    val email = applyPlaySessionJson(raw, "GOOGLE_ACCOUNT", gsf)
                     showBanner("Google Account Play session active: $email", 0xFF163A24.toInt())
                     completeAuthAndResume()
                 }
@@ -655,7 +691,10 @@ class MainActivity : Activity() {
                 }
             })
         }
-        footerRow.addView(makeTvButton(this, "Cancel") { dismissPlayAuthModal() })
+        footerRow.addView(makeTvButton(this, "Skip for Now") {
+            prefs.playPromptDone = true
+            dismissPlayAuthModal()
+        })
         card.addView(footerRow)
 
         authModalOverlay.addView(card)
@@ -763,12 +802,7 @@ class MainActivity : Activity() {
                     profile.abisCsv
                 )
                 if (!sessRaw.startsWith("ERR:")) {
-                    val obj = JSONObject(sessRaw)
-                    val email = obj.optString("email", "anonymous@aurora")
-                    prefs.playAuthEmail = email
-                    prefs.playAuthToken = obj.optString("authToken")
-                    prefs.playGsfId = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
-                    prefs.playAuthMode = "ANONYMOUS"
+                    applyPlaySessionJson(sessRaw, "ANONYMOUS")
                     return prefs.playAuthToken.isNotBlank()
                 }
                 return false
@@ -777,7 +811,7 @@ class MainActivity : Activity() {
     }
 
     private fun prewarmPlaySessionSilently() {
-        if (prefs.playAuthToken.isNotBlank()) return
+        if (prefs.playAuthToken.isNotBlank() || !prefs.playPromptDone) return
         syncWorker.execute {
             if (prefs.playAuthToken.isNotBlank()) return@execute
             when (val outcome = microGBridge.fetchMicroGPlayToken(this@MainActivity)) {
@@ -789,6 +823,7 @@ class MainActivity : Activity() {
                     } else {
                         outcome.token
                     }
+                    clearPlaySession()
                     prefs.playAuthEmail = outcome.email
                     prefs.playAuthToken = finalTok
                     prefs.playGsfId = gsf
@@ -803,12 +838,7 @@ class MainActivity : Activity() {
                         profile.abisCsv
                     )
                     if (!sessRaw.startsWith("ERR:")) {
-                        val obj = JSONObject(sessRaw)
-                        val email = obj.optString("email", "anonymous@aurora")
-                        prefs.playAuthEmail = email
-                        prefs.playAuthToken = obj.optString("authToken")
-                        prefs.playGsfId = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
-                        prefs.playAuthMode = "ANONYMOUS"
+                        val email = applyPlaySessionJson(sessRaw, "ANONYMOUS")
                         appendLog("Auto-connected anonymous Play session: $email")
                     }
                 }
@@ -890,6 +920,17 @@ class MainActivity : Activity() {
             }
         }
         contentHost.addView(view)
+        if (app == null && activeTab == Tab.SEARCH && !prefs.playPromptDone && prefs.playAuthToken.isBlank() && authModalOverlay.visibility != View.VISIBLE) {
+            mainHandler.post {
+                if (activeTab == Tab.SEARCH && selectedApp == null && !prefs.playPromptDone && prefs.playAuthToken.isBlank() && authModalOverlay.visibility != View.VISIBLE) {
+                    showPlayAuthModal("Connect anonymously to Google Play (just like Aurora Store) or use your Google Account to search Play Store apps, read full descriptions, and install split APKs.") {
+                        if (activeTab == Tab.SEARCH && selectedApp == null) {
+                            renderActiveView()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun buildHomeView(): View {
@@ -1216,21 +1257,22 @@ class MainActivity : Activity() {
                     db.upsertApps(verifiedApps)
                 }
 
-                // 2. Also query Google Play FDFE (auto-acquiring/refreshing session if needed)
+                // 2. Also query Google Play FDFE (using active session or refreshing if expired)
                 var playApps = emptyList<StoreApp>()
-                if (prefs.playAuthToken.isNotBlank() || ensurePlaySessionBlocking()) {
+                val playSession = prefs.playSessionJson()
+                if (playSession.isNotBlank() || (prefs.playAuthMode != "NONE" && ensurePlaySessionBlocking())) {
                     var raw = FerroNative.nativePlaySearch(
-                        prefs.playAuthToken,
+                        prefs.playSessionJson(),
                         prefs.playGsfId,
                         q,
                         profile.sdkInt,
                         profile.abisCsv
                     )
                     if (raw.startsWith("ERR:") && (raw.contains("401") || raw.contains("403") || raw.contains("expired", ignoreCase = true))) {
-                        prefs.playAuthToken = ""
+                        clearPlaySession()
                         if (ensurePlaySessionBlocking()) {
                             raw = FerroNative.nativePlaySearch(
-                                prefs.playAuthToken,
+                                prefs.playSessionJson(),
                                 prefs.playGsfId,
                                 q,
                                 profile.sdkInt,
@@ -1289,7 +1331,7 @@ class MainActivity : Activity() {
                 if (!q.equals(lastLiveRemoteQuery, ignoreCase = true)) {
                     val task = Runnable { executeRemoteQuery(q, gen, moveFocus = false) }
                     pendingRemoteRunnable = task
-                    mainHandler.postDelayed(task, 250L)
+                    mainHandler.postDelayed(task, 420L)
                 }
             }
         }
@@ -1656,9 +1698,7 @@ class MainActivity : Activity() {
         }
         if (prefs.playAuthToken.isNotBlank()) {
             playBtnRow.addView(makeTvButton(this, "Sign Out") {
-                prefs.playAuthEmail = ""
-                prefs.playAuthToken = ""
-                prefs.playAuthMode = "NONE"
+                clearPlaySession()
                 showBanner("Cleared Play session", 0xFF1F3A5F.toInt())
                 renderActiveView()
             })
@@ -1671,19 +1711,14 @@ class MainActivity : Activity() {
             hideKeyboard(auroraInput)
             val u = auroraInput.text.toString().trim()
             prefs.auroraDispenserUrl = u
-            showBanner("Requesting anonymous Android TV Play session...", 0xFF1F3A5F.toInt())
+            showBanner("Requesting anonymous Play Store session...", 0xFF1F3A5F.toInt())
             syncWorker.execute {
                 val raw = FerroNative.nativeAcquireAuroraSession(u, profile.model, profile.sdkInt, profile.abisCsv)
                 if (raw.startsWith("ERR:")) {
                     appendLog("Anonymous dispenser error: $raw")
                     showBanner(raw, 0xFF4D1A1A.toInt())
                 } else {
-                    val obj = JSONObject(raw)
-                    val email = obj.optString("email", "anonymous@aurora")
-                    prefs.playAuthEmail = email
-                    prefs.playAuthToken = obj.optString("authToken")
-                    prefs.playGsfId = obj.optString("gsfId").ifBlank { microGBridge.readGsfIdHex() }
-                    prefs.playAuthMode = "ANONYMOUS"
+                    val email = applyPlaySessionJson(raw, "ANONYMOUS")
                     appendLog("Anonymous Play session active: $email")
                     showBanner("Anonymous Play session active: $email", 0xFF163A24.toInt())
                     mainHandler.post { renderActiveView() }
@@ -1704,12 +1739,7 @@ class MainActivity : Activity() {
                     if (raw.startsWith("ERR:")) {
                         showBanner(raw, 0xFF4D1A1A.toInt())
                     } else {
-                        val obj = JSONObject(raw)
-                        val email = obj.optString("email", "google-account")
-                        prefs.playAuthEmail = email
-                        prefs.playAuthToken = obj.optString("authToken")
-                        prefs.playGsfId = gsf
-                        prefs.playAuthMode = "GOOGLE_ACCOUNT"
+                        val email = applyPlaySessionJson(raw, "GOOGLE_ACCOUNT", gsf)
                         mainHandler.post {
                             aasInput.setText("")
                             renderActiveView()
@@ -2148,9 +2178,11 @@ class MainActivity : Activity() {
         }
 
         val initialDesc = cleanDisplayText(app.description).ifBlank { cleanDisplayText(app.summary) }
+        val needsRemoteDetails = (app.source == CatalogSource.PLAY || app.source == CatalogSource.APTOIDE) &&
+            (initialDesc.startsWith("By ") || initialDesc == "Google Play Store" || initialDesc == "Verified APK Store" || initialDesc == "Fetched via Play Store FDFE" || initialDesc.length < 90)
         val descTextView = TextView(this).apply {
-            text = if (app.source == CatalogSource.PLAY && (initialDesc.startsWith("By ") || initialDesc == "Google Play Store" || initialDesc == "Fetched via Play Store FDFE")) {
-                "Loading full description from Play Store..."
+            text = if (needsRemoteDetails) {
+                "Loading full description..."
             } else {
                 initialDesc
             }
@@ -2167,42 +2199,56 @@ class MainActivity : Activity() {
         }
         card.addView(descScroll)
 
-        if (app.source == CatalogSource.PLAY) {
+        if (app.source == CatalogSource.PLAY || app.source == CatalogSource.APTOIDE) {
             searchWorker.execute {
-                if (prefs.playAuthToken.isBlank()) ensurePlaySessionBlocking()
-                if (prefs.playAuthToken.isBlank()) return@execute
-                var raw = FerroNative.nativePlayDetails(
-                    prefs.playAuthToken,
-                    prefs.playGsfId,
-                    app.packageName,
-                    profile.sdkInt,
-                    profile.abisCsv
-                )
-                if (raw.startsWith("ERR:") && (raw.contains("401") || raw.contains("403"))) {
-                    prefs.playAuthToken = ""
-                    if (ensurePlaySessionBlocking()) {
-                        raw = FerroNative.nativePlayDetails(
-                            prefs.playAuthToken,
-                            prefs.playGsfId,
-                            app.packageName,
-                            profile.sdkInt,
-                            profile.abisCsv
-                        )
-                    }
-                }
-                if (!raw.startsWith("ERR:")) {
-                    val parsed = runCatching { StoreApp.parseJsonArray("[$raw]").firstOrNull() }.getOrNull()
-                    if (parsed != null) {
-                        db.upsertApps(listOf(parsed))
+                val raw = if (app.source == CatalogSource.PLAY) {
+                    if (prefs.playAuthToken.isBlank()) ensurePlaySessionBlocking()
+                    if (prefs.playAuthToken.isBlank()) {
                         mainHandler.post {
-                            if (selectedApp?.packageName == app.packageName) {
-                                selectedApp = parsed
-                                verSubView.text = "${parsed.packageName} • v${parsed.versionName} (${parsed.source.label}: ${parsed.repoName})"
-                                val cleaned = cleanDisplayText(parsed.description).ifBlank { cleanDisplayText(parsed.summary) }
-                                descTextView.text = cleaned
-                                if (parsed.iconUrl.isNotBlank()) {
-                                    iconLoader.load(parsed.iconUrl, parsed.name, parsed.packageName, parsed.repoName, icon)
-                                }
+                            if (selectedApp?.packageName == app.packageName && descTextView.text.startsWith("Loading ")) {
+                                descTextView.text = initialDesc
+                            }
+                        }
+                        return@execute
+                    }
+                    var r = FerroNative.nativePlayDetails(
+                        prefs.playSessionJson(),
+                        prefs.playGsfId,
+                        app.packageName,
+                        profile.sdkInt,
+                        profile.abisCsv
+                    )
+                    if (r.startsWith("ERR:") && (r.contains("401") || r.contains("403"))) {
+                        clearPlaySession()
+                        if (ensurePlaySessionBlocking()) {
+                            r = FerroNative.nativePlayDetails(
+                                prefs.playSessionJson(),
+                                prefs.playGsfId,
+                                app.packageName,
+                                profile.sdkInt,
+                                profile.abisCsv
+                            )
+                        }
+                    }
+                    r
+                } else {
+                    FerroNative.nativeFetchVerifiedDetails(app.packageName, profile.abisCsv)
+                }
+
+                val parsed = if (!raw.startsWith("ERR:")) {
+                    runCatching { StoreApp.parseJsonArray("[$raw]").firstOrNull() }.getOrNull()
+                } else null
+                if (parsed != null) {
+                    db.upsertApps(listOf(parsed))
+                    mainHandler.post {
+                        if (selectedApp?.packageName == app.packageName) {
+                            selectedApp = parsed
+                            val sizeNote = if (parsed.sizeBytes > 0) " • ${formatBytes(parsed.sizeBytes)}" else ""
+                            verSubView.text = "${parsed.packageName} • v${parsed.versionName}$sizeNote (${parsed.source.label}: ${parsed.repoName})"
+                            val cleaned = cleanDisplayText(parsed.description).ifBlank { cleanDisplayText(parsed.summary) }
+                            descTextView.text = cleaned
+                            if (parsed.iconUrl.isNotBlank()) {
+                                iconLoader.load(parsed.iconUrl, parsed.name, parsed.packageName, parsed.repoName, icon)
                             }
                         }
                     }
@@ -2445,14 +2491,12 @@ class MainActivity : Activity() {
         showBanner("Queued ${app.name}...", 0xFF1F3A5F.toInt())
         installWorker.execute {
             val res = if (isPlayApp) {
-                var token = prefs.playAuthToken
-                var gsf = prefs.playGsfId
                 var playRes = FerroNative.nativePlayInstall(
                     filesDir.absolutePath,
                     prefs.adbHost,
                     prefs.adbPort,
-                    token,
-                    gsf,
+                    prefs.playSessionJson(),
+                    prefs.playGsfId,
                     app.packageName,
                     app.versionCode,
                     profile.sdkInt,
@@ -2466,16 +2510,14 @@ class MainActivity : Activity() {
                     }
                 )
                 if (playRes.startsWith("ERR:") && (playRes.contains("401") || playRes.contains("403") || playRes.contains("expired", ignoreCase = true))) {
-                    prefs.playAuthToken = ""
+                    clearPlaySession()
                     if (ensurePlaySessionBlocking()) {
-                        token = prefs.playAuthToken
-                        gsf = prefs.playGsfId
                         playRes = FerroNative.nativePlayInstall(
                             filesDir.absolutePath,
                             prefs.adbHost,
                             prefs.adbPort,
-                            token,
-                            gsf,
+                            prefs.playSessionJson(),
+                            prefs.playGsfId,
                             app.packageName,
                             app.versionCode,
                             profile.sdkInt,
@@ -2501,13 +2543,15 @@ class MainActivity : Activity() {
                             .firstOrNull { it.packageName == app.packageName && it.downloadUrl.startsWith("http") }
                     } else null
                     if (fallbackApp != null) {
-                        val mirrorRes = FerroNative.nativeDownloadAndInstall(
+                        val mirrorRes = FerroNative.nativeInstallVerifiedApp(
                             filesDir.absolutePath,
                             prefs.adbHost,
                             prefs.adbPort,
+                            fallbackApp.packageName,
                             fallbackApp.downloadUrl,
                             fallbackApp.sha256,
                             fallbackApp.sizeBytes,
+                            profile.abisCsv,
                             cacheDir.absolutePath,
                             object : ProgressCallback {
                                 override fun onProgress(message: String, current: Long, total: Long) {
@@ -2524,6 +2568,24 @@ class MainActivity : Activity() {
                     }
                 }
                 playRes
+            } else if (app.source == CatalogSource.APTOIDE) {
+                FerroNative.nativeInstallVerifiedApp(
+                    filesDir.absolutePath,
+                    prefs.adbHost,
+                    prefs.adbPort,
+                    app.packageName,
+                    app.downloadUrl,
+                    app.sha256,
+                    app.sizeBytes,
+                    profile.abisCsv,
+                    cacheDir.absolutePath,
+                    object : ProgressCallback {
+                        override fun onProgress(message: String, current: Long, total: Long) {
+                            val pct = if (total > 0L) " (${current * 100 / total}%)" else ""
+                            showBanner("${app.name}: $message$pct", 0xFF4A2C16.toInt())
+                        }
+                    }
+                )
             } else {
                 FerroNative.nativeDownloadAndInstall(
                     filesDir.absolutePath,

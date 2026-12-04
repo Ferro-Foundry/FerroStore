@@ -416,14 +416,7 @@ impl LoopbackAdbClient {
         size_bytes: u64,
         mut on_progress: impl FnMut(u64, u64),
     ) -> Result<String, String> {
-        let create_cmd = if size_bytes > 0 {
-            format!("pm install-create -r -S {size_bytes}")
-        } else {
-            "pm install-create -r".to_string()
-        };
-        let create_out = self.shell(&create_cmd)?;
-        let session_id = parse_session_id(&create_out)
-            .ok_or_else(|| format!("pm install-create failed: {create_out}"))?;
+        let session_id = self.create_install_session(size_bytes)?;
 
         let write_res = self.stream_to_exec(
             &format!("pm install-write -S {size_bytes} {session_id} base.apk"),
@@ -461,14 +454,7 @@ impl LoopbackAdbClient {
             return Err("No APK splits to install".to_string());
         }
         let total_size: u64 = splits.iter().map(|s| s.2).sum();
-        let create_cmd = if total_size > 0 {
-            format!("pm install-create -r -S {total_size}")
-        } else {
-            "pm install-create -r".to_string()
-        };
-        let create_out = self.shell(&create_cmd)?;
-        let session_id = parse_session_id(&create_out)
-            .ok_or_else(|| format!("pm install-create failed: {create_out}"))?;
+        let session_id = self.create_install_session(total_size)?;
 
         let mut cumulative: u64 = 0;
         for (idx, (raw_name, path, size)) in splits.iter().enumerate() {
@@ -505,6 +491,27 @@ impl LoopbackAdbClient {
             return Err(format!("pm install-commit failed: {commit_out}"));
         }
         Ok(commit_out)
+    }
+
+    fn create_install_session(&mut self, total_size: u64) -> Result<String, String> {
+        let with_installer = if total_size > 0 {
+            format!("pm install-create -i com.android.vending -r -S {total_size}")
+        } else {
+            "pm install-create -i com.android.vending -r".to_string()
+        };
+        if let Ok(out) = self.shell(&with_installer) {
+            if let Some(id) = parse_session_id(&out) {
+                return Ok(id);
+            }
+        }
+        let plain = if total_size > 0 {
+            format!("pm install-create -r -S {total_size}")
+        } else {
+            "pm install-create -r".to_string()
+        };
+        let create_out = self.shell(&plain)?;
+        parse_session_id(&create_out)
+            .ok_or_else(|| format!("pm install-create failed: {create_out}"))
     }
 
     fn stream_to_exec<R: Read>(

@@ -70,7 +70,7 @@ pub fn api_agent() -> ureq::Agent {
 pub(crate) fn download_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .resolver(ipv4_first_resolver)
-        .timeout_connect(Duration::from_secs(15))
+        .timeout_connect(Duration::from_secs(20))
         .timeout_read(Duration::from_secs(90))
         .user_agent("F-Droid 1.21.0")
         .build()
@@ -1177,6 +1177,394 @@ pub fn sortable_version_code(tag: &str) -> i64 {
     code.max(1)
 }
 
+#[derive(Debug, Clone)]
+pub struct AptoideSplitEntry {
+    pub name: String,
+    pub urls: Vec<String>,
+    pub sha256: String,
+    pub size_bytes: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AptoideInstallBundle {
+    pub app: StoreAppDto,
+    pub base_urls: Vec<String>,
+    pub base_sha256: String,
+    pub base_size: i64,
+    pub splits: Vec<AptoideSplitEntry>,
+}
+
+#[derive(Deserialize)]
+struct ApApp {
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    name: String,
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    package: String,
+    #[serde(default, deserialize_with = "de_i64_or_null")]
+    size: i64,
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    icon: String,
+    #[serde(default)]
+    file: Option<ApFile>,
+    #[serde(default)]
+    obb: Option<serde_json::Value>,
+    #[serde(default)]
+    developer: Option<ApDev>,
+    #[serde(default)]
+    media: Option<ApMedia>,
+    #[serde(default)]
+    store: Option<ApStore>,
+    #[serde(default)]
+    stats: Option<ApStats>,
+    #[serde(default)]
+    aab: Option<ApAab>,
+}
+
+#[derive(Deserialize)]
+struct ApFile {
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    vername: String,
+    #[serde(default, deserialize_with = "de_i64_or_null")]
+    vercode: i64,
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    sha256: String,
+    #[serde(default, deserialize_with = "de_i64_or_null")]
+    filesize: i64,
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    path: String,
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    path_alt: String,
+    #[serde(default)]
+    malware: Option<ApMalware>,
+}
+
+#[derive(Deserialize)]
+struct ApMalware {
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    rank: String,
+}
+
+#[derive(Deserialize)]
+struct ApDev {
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct ApMedia {
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    description: String,
+}
+
+#[derive(Deserialize)]
+struct ApStore {
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct ApStats {
+    #[serde(default, deserialize_with = "de_i64_or_null")]
+    downloads: i64,
+}
+
+#[derive(Deserialize)]
+struct ApAab {
+    #[serde(default, deserialize_with = "de_vec_or_null")]
+    required_split_types: Vec<String>,
+    #[serde(default, deserialize_with = "de_vec_or_null")]
+    splits: Vec<ApAabSplit>,
+}
+
+#[derive(Deserialize)]
+struct ApAabSplit {
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    name: String,
+    #[serde(default, deserialize_with = "de_string_or_null", rename = "type")]
+    split_type: String,
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    path: String,
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    path_alt: String,
+    #[serde(default, deserialize_with = "de_string_or_null")]
+    sha256: String,
+    #[serde(default, deserialize_with = "de_i64_or_null")]
+    filesize: i64,
+}
+
+fn collect_http_urls(primary: &str, alt: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    if primary.starts_with("http") {
+        urls.push(primary.to_string());
+    }
+    if alt.starts_with("http") && !urls.iter().any(|u| u == alt) {
+        urls.push(alt.to_string());
+    }
+    urls
+}
+
+fn select_aptoide_splits(
+    aab: &ApAab,
+    supported_abis: &[String],
+    package_name: &str,
+) -> Result<(Vec<AptoideSplitEntry>, i64), String> {
+    let known_abis = ["arm64_v8a", "armeabi_v7a", "armeabi", "x86_64", "x86"];
+    let requires_abi = aab
+        .required_split_types
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case("ABI"))
+        || aab
+            .splits
+            .iter()
+            .any(|s| s.split_type.eq_ignore_ascii_case("ABI"));
+
+    let mut chosen = Vec::new();
+    let mut matched_abi = false;
+    let mut density_candidates: Vec<(usize, AptoideSplitEntry)> = Vec::new();
+    let density_order = ["xhdpi", "tvdpi", "hdpi", "xxhdpi", "nodpi", "anydpi", "mdpi"];
+
+    for s in &aab.splits {
+        let urls = collect_http_urls(&s.path, &s.path_alt);
+        if urls.is_empty() {
+            continue;
+        }
+        let lower = s.name.to_ascii_lowercase();
+        let entry = AptoideSplitEntry {
+            name: if s.name.ends_with(".apk") {
+                s.name.clone()
+            } else {
+                format!("{}.apk", s.name)
+            },
+            urls,
+            sha256: s.sha256.clone(),
+            size_bytes: s.filesize,
+        };
+
+        let is_abi_split = s.split_type.eq_ignore_ascii_case("ABI")
+            || known_abis.iter().any(|abi| lower.contains(*abi));
+        if is_abi_split {
+            if let Some(abi) = known_abis.iter().find(|abi| lower.contains(**abi)) {
+                let norm = abi.replace('_', "-");
+                if supported_abis.is_empty()
+                    || supported_abis.iter().any(|sup| sup.eq_ignore_ascii_case(&norm))
+                {
+                    matched_abi = true;
+                    chosen.push(entry);
+                }
+            }
+            continue;
+        }
+
+        if s.split_type.eq_ignore_ascii_case("DENSITY") {
+            let prio = density_order
+                .iter()
+                .position(|d| lower.contains(*d))
+                .unwrap_or(99);
+            density_candidates.push((prio, entry));
+            continue;
+        }
+
+        if s.split_type.eq_ignore_ascii_case("LOCALE") {
+            if lower == "config.en" || lower.starts_with("config.en_") || lower.starts_with("config.en-") {
+                chosen.push(entry);
+            }
+            continue;
+        }
+
+        chosen.push(entry);
+    }
+
+    if !density_candidates.is_empty() {
+        density_candidates.sort_by_key(|(prio, _)| *prio);
+        chosen.push(density_candidates.remove(0).1);
+    }
+
+    if requires_abi && !matched_abi && !supported_abis.is_empty() {
+        return Err(format!(
+            "Verified APK bundle for {package_name} has no compatible {} ABI split",
+            supported_abis.join(", ")
+        ));
+    }
+
+    let extra_size: i64 = chosen.iter().map(|s| s.size_bytes.max(0)).sum();
+    Ok((chosen, extra_size))
+}
+
+fn classify_aptoide_compat(name: &str, pkg: &str, cleaned_desc: &str) -> &'static str {
+    let pkg_lower = pkg.to_ascii_lowercase();
+    let hint = format!(
+        "{} {} {}",
+        name.to_ascii_lowercase(),
+        pkg_lower,
+        cleaned_desc.to_ascii_lowercase()
+    );
+    if hint.contains("android tv")
+        || hint.contains("leanback")
+        || hint.contains("fire tv")
+        || hint.contains("google tv")
+        || pkg_lower.ends_with(".tv")
+        || pkg_lower.contains(".television")
+    {
+        "TV_NATIVE"
+    } else if pkg_lower.starts_with("com.mxtech.videoplayer")
+        || pkg_lower.contains("jellyfin")
+        || pkg_lower.contains("kodi")
+        || pkg_lower.contains("plex")
+        || pkg_lower.contains("videolan")
+    {
+        "TV_COMPATIBLE"
+    } else {
+        "TOUCH_MOUSE"
+    }
+}
+
+fn ap_app_to_store_dto(
+    item: ApApp,
+    supported_abis: &[String],
+    abis_label: &str,
+    now_ms: i64,
+    require_trusted: bool,
+) -> Result<(StoreAppDto, Vec<String>, bool, i64, i64, Vec<AptoideSplitEntry>, i64), String> {
+    if item.package.is_empty() || item.name.is_empty() {
+        return Err("Missing package metadata".to_string());
+    }
+    if item.obb.as_ref().map_or(false, |v| !v.is_null()) {
+        return Err("OBB apps are not supported".to_string());
+    }
+    let file = item
+        .file
+        .ok_or_else(|| "Verified catalog entry missing APK file".to_string())?;
+    let urls = collect_http_urls(&file.path, &file.path_alt);
+    let chosen_url = urls
+        .first()
+        .cloned()
+        .ok_or_else(|| "Verified catalog entry missing download URL".to_string())?;
+
+    let is_trusted = file
+        .malware
+        .as_ref()
+        .map_or(false, |m| m.rank.eq_ignore_ascii_case("TRUSTED"));
+    if require_trusted && !is_trusted {
+        return Err("APK failed Trusted malware check".to_string());
+    }
+
+    let official_store = item
+        .store
+        .as_ref()
+        .map_or(false, |s| s.name.eq_ignore_ascii_case("apps"));
+    let downloads = item.stats.as_ref().map_or(0, |s| s.downloads);
+
+    let (splits, split_bytes) = if let Some(aab) = item.aab.as_ref() {
+        if aab.splits.is_empty() {
+            (Vec::new(), 0)
+        } else {
+            select_aptoide_splits(aab, supported_abis, &item.package)?
+        }
+    } else {
+        (Vec::new(), 0)
+    };
+
+    let dev_name = item.developer.map(|d| d.name).unwrap_or_default();
+    let raw_desc = item.media.map(|m| m.description).unwrap_or_default();
+    let cleaned_desc = clean_app_description(&raw_desc);
+    let summary = if dev_name.is_empty() {
+        "Verified APK Store".to_string()
+    } else {
+        format!("By {dev_name} • Verified APK")
+    };
+    let compat_tier = classify_aptoide_compat(&item.name, &item.package, &cleaned_desc);
+    let base_size = if file.filesize > 0 { file.filesize } else { item.size };
+    let total_size = if splits.is_empty() {
+        base_size
+    } else {
+        base_size.max(0).saturating_add(split_bytes)
+    };
+    let vercode = file.vercode.max(1);
+
+    let dto = StoreAppDto {
+        package_name: item.package,
+        name: item.name,
+        summary: summary.clone(),
+        description: if cleaned_desc.is_empty() {
+            summary
+        } else {
+            cleaned_desc.chars().take(2400).collect()
+        },
+        category: "Verified Store".to_string(),
+        source: "APTOIDE".to_string(),
+        repo_name: "Aptoide Trusted".to_string(),
+        version_name: if file.vername.is_empty() {
+            vercode.to_string()
+        } else {
+            file.vername
+        },
+        version_code: vercode,
+        download_url: chosen_url,
+        sha256: file.sha256.clone(),
+        size_bytes: total_size,
+        icon_url: item.icon,
+        compat_tier: compat_tier.to_string(),
+        abis: abis_label.to_string(),
+        min_sdk: 21,
+        updated_epoch_ms: now_ms,
+    };
+    Ok((dto, urls, official_store, downloads, vercode, splits, base_size))
+}
+
+pub fn fetch_aptoide_meta_bundle(
+    package_name: &str,
+    supported_abis: &[String],
+) -> Result<AptoideInstallBundle, String> {
+    let encoded = percent_encode_query(package_name.trim());
+    let url = format!("https://ws75.aptoide.com/api/7/app/getMeta?package_name={encoded}&aab=1");
+    let resp = api_agent()
+        .get(&url)
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|e| format!("Verified catalog details failed: {e}"))?;
+
+    #[derive(Deserialize)]
+    struct ApMetaResp {
+        #[serde(default)]
+        data: Option<ApApp>,
+    }
+    let parsed: ApMetaResp = serde_json::from_reader(resp.into_reader())
+        .map_err(|e| format!("Verified catalog meta JSON error: {e}"))?;
+    let item = parsed
+        .data
+        .ok_or_else(|| format!("No Verified catalog entry for {package_name}"))?;
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let abis_label = if supported_abis.is_empty() {
+        "universal".to_string()
+    } else {
+        supported_abis.join(", ")
+    };
+    let (app, base_urls, _official, _dl, _vc, splits, base_size) =
+        ap_app_to_store_dto(item, supported_abis, &abis_label, now_ms, false)?;
+    let base_sha256 = app.sha256.clone();
+    Ok(AptoideInstallBundle {
+        app,
+        base_urls,
+        base_sha256,
+        base_size,
+        splits,
+    })
+}
+
+pub fn fetch_aptoide_details(
+    package_name: &str,
+    supported_abis: &[String],
+) -> Result<StoreAppDto, String> {
+    match fetch_aptoide_meta_bundle(package_name, supported_abis) {
+        Ok(b) => Ok(b.app),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn search_aptoide_trusted(query: &str, supported_abis: &[String]) -> Result<Vec<StoreAppDto>, String> {
     let q = query.trim();
     if q.is_empty() {
@@ -1199,71 +1587,6 @@ pub fn search_aptoide_trusted(query: &str, supported_abis: &[String]) -> Result<
     struct ApDataList {
         #[serde(default, deserialize_with = "de_vec_or_null")]
         list: Vec<ApApp>,
-    }
-    #[derive(Deserialize)]
-    struct ApApp {
-        #[serde(default, deserialize_with = "de_string_or_null")]
-        name: String,
-        #[serde(default, deserialize_with = "de_string_or_null")]
-        package: String,
-        #[serde(default, deserialize_with = "de_i64_or_null")]
-        size: i64,
-        #[serde(default, deserialize_with = "de_string_or_null")]
-        icon: String,
-        #[serde(default)]
-        file: Option<ApFile>,
-        #[serde(default)]
-        obb: Option<serde_json::Value>,
-        #[serde(default)]
-        developer: Option<ApDev>,
-        #[serde(default)]
-        media: Option<ApMedia>,
-        #[serde(default)]
-        store: Option<ApStore>,
-        #[serde(default)]
-        stats: Option<ApStats>,
-    }
-    #[derive(Deserialize)]
-    struct ApFile {
-        #[serde(default, deserialize_with = "de_string_or_null")]
-        vername: String,
-        #[serde(default, deserialize_with = "de_i64_or_null")]
-        vercode: i64,
-        #[serde(default, deserialize_with = "de_string_or_null")]
-        sha256: String,
-        #[serde(default, deserialize_with = "de_i64_or_null")]
-        filesize: i64,
-        #[serde(default, deserialize_with = "de_string_or_null")]
-        path: String,
-        #[serde(default, deserialize_with = "de_string_or_null")]
-        path_alt: String,
-        #[serde(default)]
-        malware: Option<ApMalware>,
-    }
-    #[derive(Deserialize)]
-    struct ApMalware {
-        #[serde(default, deserialize_with = "de_string_or_null")]
-        rank: String,
-    }
-    #[derive(Deserialize)]
-    struct ApDev {
-        #[serde(default, deserialize_with = "de_string_or_null")]
-        name: String,
-    }
-    #[derive(Deserialize)]
-    struct ApMedia {
-        #[serde(default, deserialize_with = "de_string_or_null")]
-        description: String,
-    }
-    #[derive(Deserialize)]
-    struct ApStore {
-        #[serde(default, deserialize_with = "de_string_or_null")]
-        name: String,
-    }
-    #[derive(Deserialize)]
-    struct ApStats {
-        #[serde(default, deserialize_with = "de_i64_or_null")]
-        downloads: i64,
     }
 
     let parsed: ApResp = serde_json::from_reader(resp.into_reader())
@@ -1291,106 +1614,23 @@ pub fn search_aptoide_trusted(query: &str, supported_abis: &[String]) -> Result<
 
     let mut ranked: Vec<RankedCandidate> = Vec::new();
     for item in list {
-        if item.package.is_empty() || item.name.is_empty() {
-            continue;
-        }
-        if item.obb.as_ref().map_or(false, |v| !v.is_null()) {
-            continue;
-        }
-        let Some(file) = item.file else { continue };
-        let chosen_url = if file.path.starts_with("http") {
-            file.path
-        } else if file.path_alt.starts_with("http") {
-            file.path_alt
-        } else {
+        let exact_pkg = q_is_pkg && item.package.eq_ignore_ascii_case(q);
+        let Ok((dto, _urls, official_store, downloads, vercode, _splits, _base_sz)) =
+            ap_app_to_store_dto(item, supported_abis, &abis_label, now_ms, true)
+        else {
             continue;
         };
-        let is_trusted = file
-            .malware
-            .as_ref()
-            .map_or(false, |m| m.rank.eq_ignore_ascii_case("TRUSTED"));
-        if !is_trusted {
-            continue;
-        }
-
-        let exact_pkg = q_is_pkg && item.package.eq_ignore_ascii_case(q);
-        let downloads = item.stats.as_ref().map_or(0, |s| s.downloads);
         if !exact_pkg && downloads < 25_000 {
             continue;
         }
-        let official_store = item
-            .store
-            .as_ref()
-            .map_or(false, |s| s.name.eq_ignore_ascii_case("apps"));
-
-        let dev_name = item.developer.map(|d| d.name).unwrap_or_default();
-        let raw_desc = item.media.map(|m| m.description).unwrap_or_default();
-        let cleaned_desc = clean_app_description(&raw_desc);
-        let summary = if dev_name.is_empty() {
-            "Verified APK Store".to_string()
-        } else {
-            format!("By {dev_name} • Verified APK")
-        };
-
-        let pkg_lower = item.package.to_ascii_lowercase();
-        let hint = format!(
-            "{} {} {}",
-            item.name.to_ascii_lowercase(),
-            pkg_lower,
-            cleaned_desc.to_ascii_lowercase()
-        );
-        let compat_tier = if hint.contains("android tv")
-            || hint.contains("leanback")
-            || hint.contains("fire tv")
-            || hint.contains("google tv")
-            || pkg_lower.ends_with(".tv")
-        {
-            "TV_NATIVE"
-        } else if pkg_lower.starts_with("com.mxtech.videoplayer")
-            || pkg_lower.contains("jellyfin")
-            || pkg_lower.contains("kodi")
-            || pkg_lower.contains("plex")
-            || pkg_lower.contains("videolan")
-        {
-            "TV_COMPATIBLE"
-        } else {
-            "TOUCH_MOUSE"
-        };
-
-        let norm_title = normalize_search_title(&item.name);
+        let norm_title = normalize_search_title(&dto.name);
         ranked.push(RankedCandidate {
             exact_pkg,
             official_store,
             downloads,
-            vercode: file.vercode.max(1),
+            vercode,
             norm_title,
-            app: StoreAppDto {
-                package_name: item.package,
-                name: item.name,
-                summary: summary.clone(),
-                description: if cleaned_desc.is_empty() {
-                    summary
-                } else {
-                    cleaned_desc.chars().take(1800).collect()
-                },
-                category: "Verified Store".to_string(),
-                source: "APTOIDE".to_string(),
-                repo_name: "Aptoide Trusted".to_string(),
-                version_name: if file.vername.is_empty() {
-                    file.vercode.max(1).to_string()
-                } else {
-                    file.vername
-                },
-                version_code: file.vercode.max(1),
-                download_url: chosen_url,
-                sha256: file.sha256,
-                size_bytes: if file.filesize > 0 { file.filesize } else { item.size },
-                icon_url: item.icon,
-                compat_tier: compat_tier.to_string(),
-                abis: abis_label.clone(),
-                min_sdk: 21,
-                updated_epoch_ms: now_ms,
-            },
+            app: dto,
         });
     }
 

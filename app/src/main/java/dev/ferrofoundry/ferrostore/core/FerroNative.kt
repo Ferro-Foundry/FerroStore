@@ -133,4 +133,22 @@ object FerroNative {
         cacheDir: String,
         callback: ProgressCallback?
     ): String
+
+    external fun nativeFetchVerifiedDetails(
+        packageName: String,
+        abisCsv: String
+    ): String
+
+    external fun nativeInstallVerifiedApp(
+        keyDir: String,
+        host: String,
+        port: Int,
+        packageName: String,
+        fallbackUrl: String,
+        fallbackSha256: String,
+        fallbackSize: Long,
+        abisCsv: String,
+        cacheDir: String,
+        callback: ProgressCallback?
+    ): String
 }
