@@ -486,7 +486,7 @@ class AppCardAdapter(
             }
         }
 
-        iconLoader.load(app.iconUrl, holder.iconView)
+        iconLoader.load(app.iconUrl, app.name, app.packageName, holder.iconView)
         holder.actionPill.setOnClickListener {
             if (onQuickInstall != null && (inst == null || hasUpdate)) {
                 onQuickInstall.invoke(app)

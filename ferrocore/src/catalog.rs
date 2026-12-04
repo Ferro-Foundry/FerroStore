@@ -804,7 +804,6 @@ fn fetch_github_release(
     };
 
     let asset = pick_best_release_asset(&release.assets, supported_abis, &repo.asset_filter)?;
-    let owner = owner_repo.split('/').next().unwrap_or("github");
     let notes = release
         .body
         .unwrap_or_default()
@@ -829,7 +828,7 @@ fn fetch_github_release(
         download_url: asset.url.clone(),
         sha256: String::new(),
         size_bytes: asset.size,
-        icon_url: format!("https://github.com/{owner}.png?size=128"),
+        icon_url: String::new(),
         compat_tier: repo.compat_tier.clone(),
         abis: detect_abi_label(&asset.name).to_string(),
         min_sdk: 28,

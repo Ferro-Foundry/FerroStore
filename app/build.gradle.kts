@@ -11,8 +11,8 @@ android {
         applicationId = "dev.ferrofoundry.ferrostore"
         minSdk = 28
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.7.0-rust"
+        versionCode = 13
+        versionName = "0.7.1-rust"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

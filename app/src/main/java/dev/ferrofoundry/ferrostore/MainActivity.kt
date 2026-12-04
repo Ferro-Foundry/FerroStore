@@ -109,7 +109,7 @@ class MainActivity : Activity() {
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.7.0-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.7.1-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncOnStartup = true)
@@ -758,7 +758,7 @@ class MainActivity : Activity() {
                 clipToOutline = true
                 background = makeGlassSurface(0xFF232938.toInt(), 0xFF171C27.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(14).toFloat())
             }
-            iconLoader.load(featured.iconUrl, heroIcon)
+            iconLoader.load(featured.iconUrl, featured.name, featured.packageName, heroIcon)
             heroCard.addView(heroIcon)
 
             val heroMeta = LinearLayout(this).apply {
@@ -1645,7 +1645,7 @@ class MainActivity : Activity() {
             background = makeGlassSurface(0xFF1D2636.toInt(), 0xFF121824.toInt(), FerroPalette.GLASS_STROKE, dp(1), dp(16).toFloat())
             scaleType = ImageView.ScaleType.CENTER_CROP
         }
-        iconLoader.load(app.iconUrl, icon)
+        iconLoader.load(app.iconUrl, app.name, app.packageName, icon)
         top.addView(icon)
 
         val meta = LinearLayout(this).apply {
