@@ -112,7 +112,7 @@ class MainActivity : Activity() {
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.7.4-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.7.5-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncOnStartup = true)
@@ -134,6 +134,13 @@ class MainActivity : Activity() {
         } else if (selectedApp != null) {
             selectedApp = null
             renderActiveView()
+        } else if (::contentHost.isInitialized && contentHost.hasFocus()) {
+            navButtons[activeTab]?.container?.requestFocus()
+        } else if (activeTab != Tab.HOME) {
+            activeTab = Tab.HOME
+            updateNavHighlight()
+            renderActiveView()
+            navButtons[Tab.HOME]?.container?.requestFocus()
         } else {
             super.onBackPressed()
         }
@@ -207,8 +214,8 @@ class MainActivity : Activity() {
     private fun buildRootLayout(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
             setBackgroundColor(FerroPalette.BG)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -219,8 +226,8 @@ class MainActivity : Activity() {
         // Clean Obsidian-Glass Navigation Rail
         val rail = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
             background = makeGlassSurface(FerroPalette.RAIL, FerroPalette.RAIL, 0x1AFFFFFF, dp(1), 0f)
             setPadding(dp(16), dp(24), dp(16), dp(18))
             layoutParams = LinearLayout.LayoutParams(dp(216), ViewGroup.LayoutParams.MATCH_PARENT)
@@ -292,7 +299,7 @@ class MainActivity : Activity() {
                 addView(iconView)
                 addView(labelView)
                 addView(badgeView)
-                attachTvFocusAnimation(1.015f) { focused ->
+                attachTvFocusAnimation(1.0f) { focused ->
                     val active = activeTab == tab && selectedApp == null
                     val fg = when {
                         focused -> Color.WHITE
@@ -340,8 +347,8 @@ class MainActivity : Activity() {
 
         val rightCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
             setPadding(dp(26), dp(22), dp(26), dp(18))
         }
@@ -363,8 +370,8 @@ class MainActivity : Activity() {
         rightCol.addView(statusBanner)
 
         contentHost = FrameLayout(this).apply {
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         rightCol.addView(contentHost)
@@ -801,10 +808,61 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun normalizeNameKey(raw: String): String =
+        raw.lowercase().filter { it.isLetterOrDigit() }
+
+    private fun resolveInstalledApp(app: StoreApp): InstalledAppInfo? {
+        installedMap[app.packageName]?.let { return it }
+        if (app.packageName.startsWith("obt.")) {
+            val appKey = normalizeNameKey(app.name)
+            val repoShortKey = if (app.repoName.contains('/')) {
+                normalizeNameKey(app.repoName.substringAfterLast('/'))
+            } else {
+                ""
+            }
+            return installedMap.values.firstOrNull { inst ->
+                val instLabelKey = normalizeNameKey(inst.label)
+                val instPkgKey = normalizeNameKey(inst.packageName)
+                (appKey.isNotEmpty() && (instLabelKey == appKey || instPkgKey.contains(appKey))) ||
+                    (repoShortKey.isNotEmpty() && (instLabelKey == repoShortKey || instPkgKey.contains(repoShortKey)))
+            }
+        }
+        return null
+    }
+
+    private fun compareSemVer(remoteVer: String, localVer: String): Int {
+        val rNums = Regex("\\d+").findAll(remoteVer).mapNotNull { it.value.toLongOrNull() }.toList()
+        val lNums = Regex("\\d+").findAll(localVer).mapNotNull { it.value.toLongOrNull() }.toList()
+        if (rNums.isEmpty() || lNums.isEmpty()) return 0
+        val len = maxOf(rNums.size, lNums.size)
+        for (i in 0 until len) {
+            val rv = rNums.getOrElse(i) { 0L }
+            val lv = lNums.getOrElse(i) { 0L }
+            if (rv != lv) return rv.compareTo(lv)
+        }
+        return 0
+    }
+
+    private fun isUpdateAvailable(app: StoreApp, inst: InstalledAppInfo?): Boolean {
+        if (inst == null) return false
+        return if (app.source == CatalogSource.OBTAINIUM) {
+            val cmp = compareSemVer(app.versionName, inst.versionName)
+            if (cmp != 0) {
+                cmp > 0
+            } else {
+                val rDigits = app.versionName.any { it.isDigit() }
+                val lDigits = inst.versionName.any { it.isDigit() }
+                if (rDigits && lDigits) false else app.versionCode > inst.versionCode
+            }
+        } else {
+            app.versionCode > inst.versionCode
+        }
+    }
+
     private fun computeUpdatableApps(): List<StoreApp> {
         return catalogApps.filter { app ->
-            val inst = installedMap[app.packageName]
-            inst != null && app.versionCode > inst.versionCode
+            val inst = resolveInstalledApp(app)
+            isUpdateAvailable(app, inst)
         }
     }
 
@@ -828,14 +886,14 @@ class MainActivity : Activity() {
 
     private fun buildHomeView(): View {
         val scroll = ScrollView(this).apply {
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
         }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(0, 0, 0, dp(24))
+            setPadding(dp(8), dp(6), dp(8), dp(24))
         }
 
         val header = LinearLayout(this).apply {
@@ -882,7 +940,8 @@ class MainActivity : Activity() {
             val featured = catalogApps.firstOrNull { it.packageName == "com.neilturner.aerialviews" }
                 ?: catalogApps.firstOrNull { it.compatTier.name == "TV_NATIVE" }
                 ?: catalogApps.first()
-            val featInst = installedMap[featured.packageName]
+            val featInst = resolveInstalledApp(featured)
+            val featUpdatable = isUpdateAvailable(featured, featInst)
 
             val heroCard = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -898,9 +957,9 @@ class MainActivity : Activity() {
             }
             val heroIcon = ImageView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(64), dp(64)).apply { marginEnd = dp(18) }
-                scaleType = ImageView.ScaleType.CENTER_CROP
+                scaleType = ImageView.ScaleType.FIT_CENTER
                 clipToOutline = true
-                background = makeGlassSurface(0xFF232938.toInt(), 0xFF171C27.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(14).toFloat())
+                background = makeGlassSurface(Color.TRANSPARENT, Color.TRANSPARENT, 0, 0, dp(14).toFloat())
             }
             iconLoader.load(featured.iconUrl, featured.name, featured.packageName, featured.repoName, heroIcon)
             heroCard.addView(heroIcon)
@@ -948,7 +1007,7 @@ class MainActivity : Activity() {
                 clipChildren = false
                 clipToPadding = false
             }
-            val heroBtnText = if (featInst != null && featured.versionCode > featInst.versionCode) {
+            val heroBtnText = if (featUpdatable) {
                 "Update"
             } else if (featInst != null) {
                 "Open"
@@ -956,8 +1015,8 @@ class MainActivity : Activity() {
                 "Install"
             }
             heroBtnStack.addView(makeTvButton(this, heroBtnText, primary = true) {
-                if (featInst != null && featured.versionCode <= featInst.versionCode) {
-                    tracker.launchApp(featured.packageName)
+                if (featInst != null && !featUpdatable) {
+                    tracker.launchApp(featInst.packageName)
                 } else {
                     enqueueAppInstall(featured)
                 }
@@ -1003,10 +1062,11 @@ class MainActivity : Activity() {
                     layoutManager = LinearLayoutManager(this@MainActivity, LinearLayoutManager.HORIZONTAL, false)
                     clipChildren = false
                     clipToPadding = false
+                    setPadding(dp(4), dp(6), dp(4), dp(6))
                     itemAnimator = null
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        dp(172)
+                        dp(182)
                     )
                     adapter = AppCardAdapter(
                         context = this@MainActivity,
@@ -1016,7 +1076,9 @@ class MainActivity : Activity() {
                             selectedApp = app
                             renderActiveView()
                         },
-                        onQuickInstall = { app -> enqueueAppInstall(app) }
+                        onQuickInstall = { app -> enqueueAppInstall(app) },
+                        installedResolver = ::resolveInstalledApp,
+                        updateChecker = ::isUpdateAvailable
                     ).apply { submit(list.take(25), installedMap) }
                 }
                 col.addView(rv)
@@ -1043,6 +1105,7 @@ class MainActivity : Activity() {
         val sourceBonus = when (app.source) {
             CatalogSource.OBTAINIUM -> 0
             CatalogSource.PLAY -> 1
+            CatalogSource.APTOIDE -> 2
             CatalogSource.FDROID -> 3
             CatalogSource.DIRECT -> 4
         }
@@ -1050,14 +1113,15 @@ class MainActivity : Activity() {
     }
 
     private fun buildSearchView(): View {
+        val activeRailId = navButtons[activeTab]?.container?.id ?: View.NO_ID
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            clipChildren = false
+            clipChildren = true
             clipToPadding = false
         }
 
         val searchSubView = TextView(this).apply {
-            text = "Searching F-Droid, IzzyOnDroid, Obtainium & Play Store as you type"
+            text = "Searching F-Droid, IzzyOnDroid, Obtainium, Verified APK & Play Store as you type"
             textSize = 12f
             typeface = FerroType.BODY
             setTextColor(FerroPalette.MUTED)
@@ -1075,12 +1139,6 @@ class MainActivity : Activity() {
         })
         col.addView(searchSubView)
 
-        val searchBox = makeTvEditText(this, "Type app name (e.g. YouTube, Netflix, Instagram, Nuvio)...").apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-        }
         val gridAdapter = AppCardAdapter(
             context = this,
             iconLoader = iconLoader,
@@ -1089,90 +1147,102 @@ class MainActivity : Activity() {
                 selectedApp = app
                 renderActiveView()
             },
-            onQuickInstall = { app -> enqueueAppInstall(app) }
+            onQuickInstall = { app -> enqueueAppInstall(app) },
+            installedResolver = ::resolveInstalledApp,
+            updateChecker = ::isUpdateAvailable
         )
 
         val grid = RecyclerView(this).apply {
+            id = View.generateViewId()
             layoutManager = GridLayoutManager(this@MainActivity, 3)
-            clipChildren = false
+            clipChildren = true
             clipToPadding = false
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-            setPadding(dp(6), dp(6), dp(6), dp(12))
+            setPadding(dp(8), dp(8), dp(8), dp(16))
             itemAnimator = null
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             adapter = gridAdapter
         }
 
-        var lastLivePlayQuery = ""
-        var pendingPlayRunnable: Runnable? = null
+        val searchBox = makeTvEditText(this, "Type app name (e.g. YouTube, Netflix, Instagram, MX Player)...").apply {
+            id = View.generateViewId()
+            nextFocusDownId = grid.id
+            if (activeRailId != View.NO_ID) nextFocusLeftId = activeRailId
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
 
-        fun combineAndSort(q: String, playApps: List<StoreApp>): List<StoreApp> {
+        var lastLiveRemoteQuery = ""
+        var pendingRemoteRunnable: Runnable? = null
+
+        fun combineAndSort(q: String, remoteApps: List<StoreApp>): List<StoreApp> {
             val localMatches = db.queryApps(q, null, false, 160)
-            val merged = (playApps + localMatches).distinctBy { "${it.source.name}:${it.packageName}" }
+            val merged = (localMatches + remoteApps)
+                .sortedBy { rankSearchMatch(it, q) }
+                .distinctBy { "${it.source.name}:${it.packageName}" }
             return if (q.isBlank()) merged else merged.sortedBy { rankSearchMatch(it, q) }
         }
 
-        fun executePlayQuery(q: String, gen: Int, moveFocus: Boolean) {
+        fun executeRemoteQuery(q: String, gen: Int, moveFocus: Boolean) {
             if (q.isEmpty()) return
             searchWorker.execute {
                 if (searchGeneration.get() != gen && !moveFocus) return@execute
-                if (prefs.playAuthToken.isBlank()) {
-                    if (!ensurePlaySessionBlocking()) {
-                        if (moveFocus) {
-                            mainHandler.post {
-                                showPlayAuthModal("Sign in to search Google Play for '$q':") {
-                                    executePlayQuery(q, searchGeneration.incrementAndGet(), true)
-                                }
-                            }
-                        }
-                        return@execute
-                    }
+
+                // 1. Always query Aptoide Trusted APK catalog (reliable for Instagram, X, Netflix, MX Player, YouTube)
+                val verifiedRaw = FerroNative.nativeSearchVerifiedApks(q, profile.abisCsv)
+                val verifiedApps = if (!verifiedRaw.startsWith("ERR:")) {
+                    runCatching { StoreApp.parseJsonArray(verifiedRaw) }.getOrDefault(emptyList())
+                } else {
+                    appendLog("Verified APK search warning: $verifiedRaw")
+                    emptyList()
+                }
+                if (verifiedApps.isNotEmpty()) {
+                    db.upsertApps(verifiedApps)
                 }
 
-                var raw = FerroNative.nativePlaySearch(
-                    prefs.playAuthToken,
-                    prefs.playGsfId,
-                    q,
-                    profile.sdkInt,
-                    profile.abisCsv
-                )
-                if (raw.startsWith("ERR:") && (raw.contains("401") || raw.contains("403") || raw.contains("expired", ignoreCase = true))) {
-                    prefs.playAuthToken = ""
-                    if (ensurePlaySessionBlocking()) {
-                        raw = FerroNative.nativePlaySearch(
-                            prefs.playAuthToken,
-                            prefs.playGsfId,
-                            q,
-                            profile.sdkInt,
-                            profile.abisCsv
-                        )
-                    }
-                }
-
-                if (raw.startsWith("ERR:")) {
-                    appendLog("Play search error: $raw")
-                    if (moveFocus) {
-                        mainHandler.post {
-                            showPlayAuthModal("Play session needs refresh ($raw):") {
-                                executePlayQuery(q, searchGeneration.incrementAndGet(), true)
-                            }
+                // 2. Also query Google Play FDFE (auto-acquiring/refreshing session if needed)
+                var playApps = emptyList<StoreApp>()
+                if (prefs.playAuthToken.isNotBlank() || ensurePlaySessionBlocking()) {
+                    var raw = FerroNative.nativePlaySearch(
+                        prefs.playAuthToken,
+                        prefs.playGsfId,
+                        q,
+                        profile.sdkInt,
+                        profile.abisCsv
+                    )
+                    if (raw.startsWith("ERR:") && (raw.contains("401") || raw.contains("403") || raw.contains("expired", ignoreCase = true))) {
+                        prefs.playAuthToken = ""
+                        if (ensurePlaySessionBlocking()) {
+                            raw = FerroNative.nativePlaySearch(
+                                prefs.playAuthToken,
+                                prefs.playGsfId,
+                                q,
+                                profile.sdkInt,
+                                profile.abisCsv
+                            )
                         }
                     }
-                    return@execute
+                    if (!raw.startsWith("ERR:")) {
+                        playApps = runCatching { StoreApp.parseJsonArray(raw) }.getOrDefault(emptyList())
+                        if (playApps.isNotEmpty()) db.upsertApps(playApps)
+                    } else {
+                        appendLog("Play search error: $raw")
+                    }
                 }
 
-                val playApps = StoreApp.parseJsonArray(raw)
-                db.upsertApps(playApps)
-                lastLivePlayQuery = q.lowercase()
+                val remoteAll = (playApps + verifiedApps).distinctBy { it.packageName }
+                lastLiveRemoteQuery = q.lowercase()
 
                 if (searchGeneration.get() == gen || moveFocus) {
-                    val combined = combineAndSort(q, playApps)
+                    val combined = combineAndSort(q, remoteAll)
                     mainHandler.post {
                         if (searchGeneration.get() == gen || moveFocus) {
                             gridAdapter.submit(combined, installedMap)
-                            searchSubView.text = "Showing ${combined.size} results across all sources"
+                            searchSubView.text = "Showing ${combined.size} results across all sources • Press Down to browse"
                             if (moveFocus) {
-                                grid.post { grid.getChildAt(0)?.requestFocus() }
+                                grid.post { grid.getChildAt(0)?.requestFocus() ?: grid.requestFocus() }
                             }
                         }
                     }
@@ -1180,7 +1250,7 @@ class MainActivity : Activity() {
             }
         }
 
-        fun runLiveQuery(triggerPlayDebounce: Boolean = true) {
+        fun runLiveQuery(triggerRemoteDebounce: Boolean = true) {
             val q = searchBox.text.toString().trim()
             val gen = searchGeneration.incrementAndGet()
 
@@ -1190,9 +1260,9 @@ class MainActivity : Activity() {
                     if (searchGeneration.get() == gen) {
                         gridAdapter.submit(res, installedMap)
                         searchSubView.text = if (q.isEmpty()) {
-                            "Searching F-Droid, IzzyOnDroid, Obtainium & Play Store as you type"
+                            "Searching F-Droid, IzzyOnDroid, Obtainium, Verified APK & Play Store as you type"
                         } else if (q.length >= 2) {
-                            "Showing ${res.size} local matches • fetching Play Store results..."
+                            "Showing ${res.size} local matches • fetching store APKs..."
                         } else {
                             "Showing ${res.size} results"
                         }
@@ -1200,11 +1270,11 @@ class MainActivity : Activity() {
                 }
             }
 
-            pendingPlayRunnable?.let { mainHandler.removeCallbacks(it) }
-            if (triggerPlayDebounce && q.length >= 2) {
-                if (!q.equals(lastLivePlayQuery, ignoreCase = true)) {
-                    val task = Runnable { executePlayQuery(q, gen, moveFocus = false) }
-                    pendingPlayRunnable = task
+            pendingRemoteRunnable?.let { mainHandler.removeCallbacks(it) }
+            if (triggerRemoteDebounce && q.length >= 2) {
+                if (!q.equals(lastLiveRemoteQuery, ignoreCase = true)) {
+                    val task = Runnable { executeRemoteQuery(q, gen, moveFocus = false) }
+                    pendingRemoteRunnable = task
                     mainHandler.postDelayed(task, 250L)
                 }
             }
@@ -1212,10 +1282,10 @@ class MainActivity : Activity() {
 
         fun triggerSubmitSearch() {
             hideKeyboard(searchBox)
-            pendingPlayRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingRemoteRunnable?.let { mainHandler.removeCallbacks(it) }
             val q = searchBox.text.toString().trim()
             if (q.isNotEmpty()) {
-                executePlayQuery(q, searchGeneration.incrementAndGet(), moveFocus = true)
+                executeRemoteQuery(q, searchGeneration.incrementAndGet(), moveFocus = true)
             }
         }
 
@@ -1228,7 +1298,15 @@ class MainActivity : Activity() {
             }
         }
         searchBox.setOnKeyListener { _, keyCode, event ->
-            if (event.action == KeyEvent.ACTION_UP && keyCode == KeyEvent.KEYCODE_ENTER) {
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                hideKeyboard(searchBox)
+                grid.post { grid.getChildAt(0)?.requestFocus() ?: grid.requestFocus() }
+                true
+            } else if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_LEFT && searchBox.selectionStart == 0) {
+                hideKeyboard(searchBox)
+                navButtons[activeTab]?.container?.requestFocus()
+                true
+            } else if (event.action == KeyEvent.ACTION_UP && keyCode == KeyEvent.KEYCODE_ENTER) {
                 triggerSubmitSearch()
                 true
             } else {
@@ -1251,14 +1329,14 @@ class MainActivity : Activity() {
     private fun buildUpdatesView(): View {
         val updatable = computeUpdatableApps()
         val scroll = ScrollView(this).apply {
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
         }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(0, 0, 0, dp(24))
+            setPadding(dp(8), dp(6), dp(8), dp(24))
         }
 
         val header = LinearLayout(this).apply {
@@ -1292,7 +1370,7 @@ class MainActivity : Activity() {
             })
         } else {
             for (app in updatable) {
-                val curVer = installedMap[app.packageName]?.versionName ?: "?"
+                val curVer = resolveInstalledApp(app)?.versionName ?: "?"
                 col.addView(buildActionRow(
                     title = app.name,
                     subtitle = "${app.packageName} • v$curVer -> v${app.versionName} (${app.source.label})",
@@ -1310,14 +1388,14 @@ class MainActivity : Activity() {
     private fun buildInstalledView(): View {
         val list = installedMap.values.sortedBy { it.label.lowercase() }
         val scroll = ScrollView(this).apply {
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
         }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(0, 0, 0, dp(24))
+            setPadding(dp(8), dp(6), dp(8), dp(24))
         }
 
         col.addView(TextView(this).apply {
@@ -1428,14 +1506,14 @@ class MainActivity : Activity() {
     private fun buildSourcesView(): View {
         val mg = microGBridge.inspect()
         val scroll = ScrollView(this).apply {
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
         }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(0, 0, 0, dp(24))
+            setPadding(dp(8), dp(6), dp(8), dp(24))
         }
 
         val header = LinearLayout(this).apply {
@@ -1896,8 +1974,9 @@ class MainActivity : Activity() {
     }
 
     private fun buildAppDetailView(app: StoreApp): View {
-        val inst = installedMap[app.packageName]
-        val hasUpdate = inst != null && app.versionCode > inst.versionCode
+        val inst = resolveInstalledApp(app)
+        val hasUpdate = isUpdateAvailable(app, inst)
+        val targetPkg = inst?.packageName ?: app.packageName
         val activeRailId = navButtons[activeTab]?.container?.id ?: View.NO_ID
 
         val card = LinearLayout(this).apply {
@@ -1918,8 +1997,9 @@ class MainActivity : Activity() {
         }
         val icon = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(64), dp(64)).apply { marginEnd = dp(16) }
-            background = makeGlassSurface(0xFF1D2636.toInt(), 0xFF121824.toInt(), FerroPalette.STROKE_SUBTLE, dp(1), dp(16).toFloat())
-            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = makeGlassSurface(Color.TRANSPARENT, Color.TRANSPARENT, 0, 0, dp(14).toFloat())
+            clipToOutline = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
         }
         iconLoader.load(app.iconUrl, app.name, app.packageName, app.repoName, icon)
         top.addView(icon)
@@ -1985,12 +2065,12 @@ class MainActivity : Activity() {
         }
         actions.addView(installBtn)
         if (inst != null) {
-            actions.addView(makeTvButton(this, "Open") { tracker.launchApp(app.packageName) }.apply {
+            actions.addView(makeTvButton(this, "Open") { tracker.launchApp(targetPkg) }.apply {
                 id = View.generateViewId()
                 nextFocusUpId = id
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
             })
-            actions.addView(makeTvButton(this, "Uninstall") { runRustUninstall(app.packageName) }.apply {
+            actions.addView(makeTvButton(this, "Uninstall") { runRustUninstall(targetPkg) }.apply {
                 id = View.generateViewId()
                 nextFocusUpId = id
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
@@ -2017,7 +2097,7 @@ class MainActivity : Activity() {
                 ).apply { bottomMargin = dp(12) }
             }
             compatActions.addView(makeTvButton(this, "Launch (Keep Ratio)") {
-                launchAppWithCompatMode(app.packageName, "keep_ratio")
+                launchAppWithCompatMode(targetPkg, "keep_ratio")
             }.apply {
                 id = View.generateViewId()
                 nextFocusUpId = installBtn.id
@@ -2025,14 +2105,14 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
             })
             compatActions.addView(makeTvButton(this, "Portrait Box (9:16)") {
-                launchAppWithCompatMode(app.packageName, "portrait_box")
+                launchAppWithCompatMode(targetPkg, "portrait_box")
             }.apply {
                 id = View.generateViewId()
                 nextFocusUpId = installBtn.id
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
             })
             compatActions.addView(makeTvButton(this, "Auto-Fit Landscape") {
-                launchAppWithCompatMode(app.packageName, "auto_fit")
+                launchAppWithCompatMode(targetPkg, "auto_fit")
             }.apply {
                 id = View.generateViewId()
                 nextFocusUpId = installBtn.id
@@ -2347,6 +2427,7 @@ class MainActivity : Activity() {
             }
             return
         }
+        val beforePkgs = if (app.packageName.startsWith("obt.")) installedMap.keys.toSet() else emptySet()
         showBanner("Queued ${app.name}...", 0xFF1F3A5F.toInt())
         installWorker.execute {
             val res = if (isPlayApp) {
@@ -2395,6 +2476,33 @@ class MainActivity : Activity() {
                         )
                     }
                 }
+                if (playRes.startsWith("ERR:")) {
+                    appendLog("Play install fallback for ${app.packageName}: $playRes")
+                    showBanner("${app.name}: Play blocked/500 — trying Verified APK mirror...", 0xFF1F3A5F.toInt())
+                    val fallbackJson = FerroNative.nativeSearchVerifiedApks(app.packageName, profile.abisCsv)
+                    val fallbackApp = if (!fallbackJson.startsWith("ERR:")) {
+                        runCatching { StoreApp.parseJsonArray(fallbackJson) }
+                            .getOrDefault(emptyList())
+                            .firstOrNull { it.packageName == app.packageName && it.downloadUrl.startsWith("http") }
+                    } else null
+                    if (fallbackApp != null) {
+                        playRes = FerroNative.nativeDownloadAndInstall(
+                            filesDir.absolutePath,
+                            prefs.adbHost,
+                            prefs.adbPort,
+                            fallbackApp.downloadUrl,
+                            fallbackApp.sha256,
+                            fallbackApp.sizeBytes,
+                            cacheDir.absolutePath,
+                            object : ProgressCallback {
+                                override fun onProgress(message: String, current: Long, total: Long) {
+                                    val pct = if (total > 0L) " (${current * 100 / total}%)" else ""
+                                    showBanner("${app.name}: $message$pct", 0xFF4A2C16.toInt())
+                                }
+                            }
+                        )
+                    }
+                }
                 playRes
             } else {
                 FerroNative.nativeDownloadAndInstall(
@@ -2412,6 +2520,22 @@ class MainActivity : Activity() {
                         }
                     }
                 )
+            }
+            if (res.startsWith("OK:") && app.packageName.startsWith("obt.")) {
+                val after = tracker.scanInstalledApps()
+                val newPkg = after.keys.firstOrNull { !beforePkgs.contains(it) }
+                    ?: after.values.firstOrNull {
+                        val k = normalizeNameKey(app.name)
+                        k.isNotEmpty() && (normalizeNameKey(it.label) == k || normalizeNameKey(it.packageName).contains(k))
+                    }?.packageName
+                if (!newPkg.isNullOrBlank()) {
+                    db.updateGitHubRepoPackage(app.repoName, newPkg)
+                    mainHandler.post {
+                        if (selectedApp?.repoName == app.repoName) {
+                            selectedApp = app.copy(packageName = newPkg)
+                        }
+                    }
+                }
             }
             if (res.startsWith("OK:") && prefs.aspectSafeMode && app.compatTier.name == "TOUCH_MOUSE") {
                 val lsRes = FerroNative.nativeSetAspectSafeMode(filesDir.absolutePath, prefs.adbHost, prefs.adbPort, false)

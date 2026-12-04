@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
@@ -16,8 +17,10 @@ import android.os.Looper
 import android.util.LruCache
 import android.widget.ImageView
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -29,8 +32,10 @@ class IconLoader(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pool = Executors.newFixedThreadPool(3)
     private val resolvedRepoUrls = ConcurrentHashMap<String, String>()
+    private val diskDir = File(context.cacheDir, "ferro_icons").apply { mkdirs() }
+    private val urlCachePrefs = context.getSharedPreferences("ferro_icon_urls", Context.MODE_PRIVATE)
 
-    private val cache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
@@ -77,10 +82,14 @@ class IconLoader(context: Context) {
 
         pool.execute {
             if (target.tag != cacheKey) return@execute
-            val bmp = if (directUrl.isNotEmpty()) {
-                downloadBitmap(directUrl) ?: resolveGitHubRepoIcon(cleanRepo)
-            } else {
-                resolveGitHubRepoIcon(cleanRepo)
+            val bmp = loadFromDiskCache(cacheKey) ?: run {
+                val fetched = if (directUrl.isNotEmpty()) {
+                    downloadBitmap(directUrl) ?: resolveGitHubRepoIcon(cleanRepo)
+                } else {
+                    resolveGitHubRepoIcon(cleanRepo)
+                }
+                if (fetched != null) saveToDiskCache(cacheKey, fetched)
+                fetched
             }
 
             if (bmp != null) {
@@ -97,12 +106,37 @@ class IconLoader(context: Context) {
     fun clear() {
         cache.evictAll()
         resolvedRepoUrls.clear()
+        urlCachePrefs.edit().clear().apply()
+        diskDir.listFiles()?.forEach { it.delete() }
     }
 
     fun shutdown() {
         pool.shutdownNow()
         cache.evictAll()
         resolvedRepoUrls.clear()
+    }
+
+    private fun diskFileFor(key: String): File {
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }.take(32)
+        return File(diskDir, "$hex.png")
+    }
+
+    private fun loadFromDiskCache(key: String): Bitmap? {
+        return runCatching {
+            val f = diskFileFor(key)
+            if (!f.exists() || f.length() <= 0L) return null
+            BitmapFactory.decodeFile(f.absolutePath)
+        }.getOrNull()
+    }
+
+    private fun saveToDiskCache(key: String, bmp: Bitmap) {
+        runCatching {
+            val f = diskFileFor(key)
+            f.outputStream().use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 92, out)
+            }
+        }
     }
 
     private fun normalizeGitHubRepo(raw: String): String {
@@ -117,16 +151,22 @@ class IconLoader(context: Context) {
     private fun resolveGitHubRepoIcon(ownerRepo: String): Bitmap? {
         if (ownerRepo.isEmpty()) return null
 
-        resolvedRepoUrls[ownerRepo]?.let { cachedUrl ->
-            return if (cachedUrl == "NONE") null else downloadBitmap(cachedUrl)
+        val memCached = resolvedRepoUrls[ownerRepo] ?: urlCachePrefs.getString(ownerRepo, null)
+        if (memCached != null) {
+            resolvedRepoUrls[ownerRepo] = memCached
+            return if (memCached == "NONE") null else downloadBitmap(memCached)
         }
 
         val owner = ownerRepo.substringBefore('/')
         val candidates = listOf(
             "https://raw.githubusercontent.com/$ownerRepo/HEAD/fastlane/metadata/android/en-US/images/icon.png",
+            "https://raw.githubusercontent.com/$ownerRepo/HEAD/metadata/android/en-US/images/icon.png",
             "https://raw.githubusercontent.com/$ownerRepo/HEAD/metadata/en-US/images/icon.png",
             "https://raw.githubusercontent.com/$ownerRepo/HEAD/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
             "https://raw.githubusercontent.com/$ownerRepo/HEAD/app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+            "https://raw.githubusercontent.com/$ownerRepo/HEAD/app/src/main/res/mipmap-xhdpi/ic_launcher.png",
+            "https://raw.githubusercontent.com/$ownerRepo/HEAD/app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp",
+            "https://raw.githubusercontent.com/$ownerRepo/HEAD/app/src/main/ic_launcher-playstore.png",
             "https://raw.githubusercontent.com/$ownerRepo/HEAD/smarttubetv/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
             "https://raw.githubusercontent.com/$ownerRepo/HEAD/assets/icon.png",
             "https://raw.githubusercontent.com/$ownerRepo/HEAD/icon.png"
@@ -136,6 +176,7 @@ class IconLoader(context: Context) {
             val bmp = downloadBitmap(candidate)
             if (bmp != null) {
                 resolvedRepoUrls[ownerRepo] = candidate
+                urlCachePrefs.edit().putString(ownerRepo, candidate).apply()
                 return bmp
             }
         }
@@ -147,11 +188,13 @@ class IconLoader(context: Context) {
             val bmp = downloadBitmap(orgAvatar)
             if (bmp != null) {
                 resolvedRepoUrls[ownerRepo] = orgAvatar
+                urlCachePrefs.edit().putString(ownerRepo, orgAvatar).apply()
                 return bmp
             }
         }
 
         resolvedRepoUrls[ownerRepo] = "NONE"
+        urlCachePrefs.edit().putString(ownerRepo, "NONE").apply()
         return null
     }
 
@@ -257,10 +300,18 @@ class IconLoader(context: Context) {
             }
             val colors = PALETTES[paletteIdx]
 
+            val corner = w * 0.22f
+            val fullRect = RectF(0f, 0f, w, h)
+            val clipPath = Path().apply {
+                addRoundRect(fullRect, corner, corner, Path.Direction.CW)
+            }
+            canvas.save()
+            canvas.clipPath(clipPath)
+
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(0f, 0f, 0f, h, colors[0], colors[1], Shader.TileMode.CLAMP)
             }
-            canvas.drawRect(0f, 0f, w, h, bgPaint)
+            canvas.drawRoundRect(fullRect, corner, corner, bgPaint)
 
             val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
@@ -272,7 +323,7 @@ class IconLoader(context: Context) {
                     Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRect(0f, 0f, w, h, sheenPaint)
+            canvas.drawRect(fullRect, sheenPaint)
 
             val lines = extractIconLines(appName)
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -324,7 +375,8 @@ class IconLoader(context: Context) {
                 color = 0x26FFFFFF
             }
             val inset = rimPaint.strokeWidth * 0.5f
-            canvas.drawRoundRect(RectF(inset, inset, w - inset, h - inset), w * 0.22f, h * 0.22f, rimPaint)
+            canvas.drawRoundRect(RectF(inset, inset, w - inset, h - inset), corner, corner, rimPaint)
+            canvas.restore()
 
             return bmp
         }

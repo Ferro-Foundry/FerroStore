@@ -148,6 +148,7 @@ pub fn acquire_aurora_session(
     let gsf_id = val
         .get("gsfId")
         .or_else(|| val.get("androidId"))
+        .or_else(|| val.get("gsf_id"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
@@ -253,7 +254,7 @@ fn apply_fdfe_headers(
         supported_abis.join(";")
     };
     let ua = format!(
-        "Android-FDFE/40.2.26-31%20[0]%20[PR]%20616849621 (api=3,versionCode=84022636,sdk={effective_sdk},device=lynx,hardware=lynx,product=lynx,platformVersionRelease={release},model=Pixel%207a,buildId=UP1A.231005.007,isWideScreen=0,supportedAbis={abis})"
+        "Android-FDFE/1.0 (api=3,versionCode=84022636,sdk={effective_sdk},device=lynx,hardware=lynx,product=lynx,platformVersionRelease={release},model=Pixel 7a,buildId=UP1A.231005.007,isWideScreen=0,supportedAbis={abis})"
     );
     let mut r = req
         .set("Authorization", &format!("Bearer {}", auth_token.trim()))
@@ -770,7 +771,7 @@ fn collect_doc_v2(root: &[u8], out: &mut Vec<ParsedDoc>) {
                 out.push(doc);
             }
         }
-        if depth >= 6 {
+        if depth >= 8 {
             continue;
         }
         let mut cur = ProtoCursor::new(buf);

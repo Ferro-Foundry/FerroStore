@@ -107,6 +107,11 @@ object FerroNative {
         abisCsv: String
     ): String
 
+    external fun nativeSearchVerifiedApks(
+        query: String,
+        abisCsv: String
+    ): String
+
     external fun nativePlayDetails(
         authToken: String,
         gsfId: String,

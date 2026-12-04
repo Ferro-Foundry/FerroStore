@@ -8,6 +8,7 @@ enum class CatalogSource(val label: String) {
     FDROID("F-Droid"),
     OBTAINIUM("Obtainium"),
     PLAY("Play Store"),
+    APTOIDE("Verified APK"),
     DIRECT("Direct URL")
 }
 
@@ -46,6 +47,7 @@ data class StoreApp(
                 val src = when (srcStr) {
                     "GITHUB", "OBTAINIUM" -> CatalogSource.OBTAINIUM
                     "PLAY", "AURORA" -> CatalogSource.PLAY
+                    "APTOIDE" -> CatalogSource.APTOIDE
                     "DIRECT" -> CatalogSource.DIRECT
                     else -> CatalogSource.FDROID
                 }

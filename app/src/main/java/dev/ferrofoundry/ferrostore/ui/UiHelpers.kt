@@ -322,7 +322,9 @@ class AppCardAdapter(
     private val iconLoader: IconLoader,
     private val cardWidthPx: Int,
     private val onSelect: (StoreApp) -> Unit,
-    private val onQuickInstall: ((StoreApp) -> Unit)? = null
+    private val onQuickInstall: ((StoreApp) -> Unit)? = null,
+    private val installedResolver: ((StoreApp) -> InstalledAppInfo?)? = null,
+    private val updateChecker: ((StoreApp, InstalledAppInfo?) -> Boolean)? = null
 ) : RecyclerView.Adapter<AppCardAdapter.Holder>() {
 
     private var items: List<StoreApp> = emptyList()
@@ -385,14 +387,14 @@ class AppCardAdapter(
         }
         val iconView = ImageView(context).apply {
             layoutParams = LinearLayout.LayoutParams(context.dp(42), context.dp(42))
-            scaleType = ImageView.ScaleType.CENTER_CROP
+            scaleType = ImageView.ScaleType.FIT_CENTER
             clipToOutline = true
             background = makeGlassSurface(
-                0xFF202533.toInt(),
-                0xFF171B26.toInt(),
-                FerroPalette.STROKE_CARD,
-                context.dp(1),
-                context.dp(11).toFloat()
+                Color.TRANSPARENT,
+                Color.TRANSPARENT,
+                0,
+                0,
+                context.dp(10).toFloat()
             )
         }
         val titleCol = LinearLayout(context).apply {
@@ -486,8 +488,8 @@ class AppCardAdapter(
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val app = items[position]
-        val inst = installedMap[app.packageName]
-        val hasUpdate = inst != null && app.versionCode > inst.versionCode
+        val inst = installedResolver?.invoke(app) ?: installedMap[app.packageName]
+        val hasUpdate = updateChecker?.invoke(app, inst) ?: (inst != null && app.versionCode > inst.versionCode)
 
         holder.titleView.text = app.name
         holder.subView.text = "${app.source.label} v${app.versionName}"

@@ -1168,6 +1168,181 @@ pub fn sortable_version_code(tag: &str) -> i64 {
     code.max(1)
 }
 
+pub fn search_aptoide_trusted(query: &str, supported_abis: &[String]) -> Result<Vec<StoreAppDto>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let encoded = percent_encode_query(q);
+    let url = format!("https://ws75.aptoide.com/api/7/apps/search?query={encoded}&limit=25&trusted=true");
+    let resp = api_agent()
+        .get(&url)
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|e| format!("Verified catalog search failed: {e}"))?;
+
+    #[derive(Deserialize)]
+    struct ApResp {
+        #[serde(default)]
+        datalist: Option<ApDataList>,
+    }
+    #[derive(Deserialize)]
+    struct ApDataList {
+        #[serde(default, deserialize_with = "de_vec_or_null")]
+        list: Vec<ApApp>,
+    }
+    #[derive(Deserialize)]
+    struct ApApp {
+        #[serde(default, deserialize_with = "de_string_or_null")]
+        name: String,
+        #[serde(default, deserialize_with = "de_string_or_null")]
+        package: String,
+        #[serde(default, deserialize_with = "de_i64_or_null")]
+        size: i64,
+        #[serde(default, deserialize_with = "de_string_or_null")]
+        icon: String,
+        #[serde(default)]
+        file: Option<ApFile>,
+        #[serde(default)]
+        obb: Option<serde_json::Value>,
+        #[serde(default)]
+        developer: Option<ApDev>,
+        #[serde(default)]
+        media: Option<ApMedia>,
+    }
+    #[derive(Deserialize)]
+    struct ApFile {
+        #[serde(default, deserialize_with = "de_string_or_null")]
+        vername: String,
+        #[serde(default, deserialize_with = "de_i64_or_null")]
+        vercode: i64,
+        #[serde(default, deserialize_with = "de_string_or_null")]
+        sha256: String,
+        #[serde(default, deserialize_with = "de_i64_or_null")]
+        filesize: i64,
+        #[serde(default, deserialize_with = "de_string_or_null")]
+        path: String,
+        #[serde(default)]
+        malware: Option<ApMalware>,
+    }
+    #[derive(Deserialize)]
+    struct ApMalware {
+        #[serde(default, deserialize_with = "de_string_or_null")]
+        rank: String,
+    }
+    #[derive(Deserialize)]
+    struct ApDev {
+        #[serde(default, deserialize_with = "de_string_or_null")]
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct ApMedia {
+        #[serde(default, deserialize_with = "de_string_or_null")]
+        description: String,
+    }
+
+    let parsed: ApResp = serde_json::from_reader(resp.into_reader())
+        .map_err(|e| format!("Verified catalog JSON error: {e}"))?;
+    let list = parsed.datalist.map(|d| d.list).unwrap_or_default();
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let abis_label = if supported_abis.is_empty() {
+        "universal".to_string()
+    } else {
+        supported_abis.join(", ")
+    };
+
+    let mut out = Vec::new();
+    for item in list {
+        if item.package.is_empty() || item.name.is_empty() {
+            continue;
+        }
+        if item.obb.as_ref().is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        let Some(file) = item.file else { continue };
+        if !file.path.starts_with("http") {
+            continue;
+        }
+        let is_trusted = file
+            .malware
+            .as_ref()
+            .is_some_and(|m| m.rank.eq_ignore_ascii_case("TRUSTED"));
+        if !is_trusted {
+            continue;
+        }
+        if out.iter().any(|e: &StoreAppDto| e.package_name == item.package) {
+            continue;
+        }
+
+        let dev_name = item.developer.map(|d| d.name).unwrap_or_default();
+        let raw_desc = item.media.map(|m| m.description).unwrap_or_default();
+        let cleaned_desc = clean_app_description(&raw_desc);
+        let summary = if dev_name.is_empty() {
+            "Verified APK Store".to_string()
+        } else {
+            format!("By {dev_name} • Verified APK")
+        };
+
+        let hint = format!(
+            "{} {} {}",
+            item.name.to_ascii_lowercase(),
+            item.package.to_ascii_lowercase(),
+            cleaned_desc.to_ascii_lowercase()
+        );
+        let compat_tier = if hint.contains("android tv") || hint.contains("leanback") || hint.contains(" tv ") {
+            "TV_NATIVE"
+        } else {
+            "TOUCH_MOUSE"
+        };
+
+        out.push(StoreAppDto {
+            package_name: item.package,
+            name: item.name,
+            summary: summary.clone(),
+            description: if cleaned_desc.is_empty() {
+                summary
+            } else {
+                cleaned_desc.chars().take(1800).collect()
+            },
+            category: "Verified Store".to_string(),
+            source: "APTOIDE".to_string(),
+            repo_name: "Aptoide Trusted".to_string(),
+            version_name: if file.vername.is_empty() {
+                file.vercode.max(1).to_string()
+            } else {
+                file.vername
+            },
+            version_code: file.vercode.max(1),
+            download_url: file.path,
+            sha256: file.sha256,
+            size_bytes: if file.filesize > 0 { file.filesize } else { item.size },
+            icon_url: item.icon,
+            compat_tier: compat_tier.to_string(),
+            abis: abis_label.clone(),
+            min_sdk: 21,
+            updated_epoch_ms: now_ms,
+        });
+    }
+    Ok(out)
+}
+
+fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else if b == b' ' {
+            out.push('+');
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Converts HTML + Markdown + broken template tokens from F-Droid / GitHub / Play Store
 /// descriptions into clean, readable plain text for TV display.
 pub(crate) fn clean_app_description(raw: &str) -> String {

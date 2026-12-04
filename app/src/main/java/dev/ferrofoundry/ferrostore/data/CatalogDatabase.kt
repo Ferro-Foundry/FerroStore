@@ -257,6 +257,7 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 val src = when (srcName) {
                     "GITHUB", "OBTAINIUM" -> CatalogSource.OBTAINIUM
                     "PLAY", "AURORA" -> CatalogSource.PLAY
+                    "APTOIDE" -> CatalogSource.APTOIDE
                     "DIRECT" -> CatalogSource.DIRECT
                     else -> CatalogSource.FDROID
                 }
@@ -350,6 +351,29 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             count++
         }
         return count
+    }
+
+    fun updateGitHubRepoPackage(ownerRepo: String, realPkgName: String) {
+        if (ownerRepo.isBlank() || realPkgName.isBlank() || realPkgName.startsWith("obt.")) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.update(
+                "github_repos",
+                ContentValues().apply { put("package_name", realPkgName) },
+                "owner_repo = ?",
+                arrayOf(ownerRepo)
+            )
+            db.update(
+                "apps",
+                ContentValues().apply { put("package_name", realPkgName) },
+                "source = ? AND repo_name = ?",
+                arrayOf(CatalogSource.OBTAINIUM.name, ownerRepo)
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun removeGitHubRepo(id: String) {

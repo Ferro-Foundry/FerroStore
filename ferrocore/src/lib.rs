@@ -6,7 +6,7 @@ mod playstore;
 use crate::adb::{AdbKeyPair, LoopbackAdbClient};
 use crate::catalog::{
     fetch_fdroid_repo_streaming, fetch_multiforge_releases, parse_obtainium_export_json,
-    TrackedRepoInput,
+    search_aptoide_trusted, TrackedRepoInput,
 };
 use crate::playstore::{
     acquire_aurora_session, play_download_and_install, play_fetch_details, play_search,
@@ -320,6 +320,27 @@ pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeP
         let q = jstr_to_string(&mut env, &query)?;
         let abis = parse_abis(&jstr_to_string(&mut env, &abis_csv)?);
         let apps = play_search(&token, &gsf, &q, sdk_int, &abis)?;
+        serde_json::to_string(&apps).map_err(|e| format!("JSON encode failed: {e}"))
+    })();
+
+    let out = match res {
+        Ok(json) => json,
+        Err(e) => format!("ERR: {e}"),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_ferrofoundry_ferrostore_core_FerroNative_nativeSearchVerifiedApks<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    query: JString<'local>,
+    abis_csv: JString<'local>,
+) -> jstring {
+    let res = (|| -> Result<String, String> {
+        let q = jstr_to_string(&mut env, &query)?;
+        let abis = parse_abis(&jstr_to_string(&mut env, &abis_csv)?);
+        let apps = search_aptoide_trusted(&q, &abis)?;
         serde_json::to_string(&apps).map_err(|e| format!("JSON encode failed: {e}"))
     })();
 
