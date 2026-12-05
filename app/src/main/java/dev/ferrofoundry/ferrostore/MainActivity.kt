@@ -74,7 +74,8 @@ class MainActivity : Activity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val syncWorker = Executors.newSingleThreadExecutor()
-    private val searchWorker = Executors.newFixedThreadPool(2)
+    private val localSearchExecutor = Executors.newSingleThreadExecutor()
+    private val searchWorker = Executors.newFixedThreadPool(4)
     private val installWorker = Executors.newSingleThreadExecutor()
     private val searchGeneration = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -118,16 +119,16 @@ class MainActivity : Activity() {
             prefs.playDfeCookie = ""
             prefs.playAuthMode = "NONE"
             prefs.playPromptDone = false
-            prefs.playProfileVersion = 5
-        } else if (prefs.playProfileVersion < 5) {
+            prefs.playProfileVersion = 6
+        } else if (prefs.playProfileVersion < 6) {
             db.purgeRemoteSearchCaches()
-            prefs.playProfileVersion = 5
+            prefs.playProfileVersion = 6
         }
         tracker = InstalledAppsTracker(applicationContext)
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.7.9-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.8.0-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncOnStartup = true)
@@ -136,6 +137,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         syncWorker.shutdownNow()
+        localSearchExecutor.shutdownNow()
         searchWorker.shutdownNow()
         installWorker.shutdownNow()
         iconLoader.shutdown()
@@ -1246,31 +1248,103 @@ class MainActivity : Activity() {
                     list.filter { it.source != CatalogSource.APTOIDE && it.source != CatalogSource.PLAY }
                 }
             }
-            val merged = (localMatches + remoteApps)
-                .sortedBy { rankSearchMatch(it, q) }
-                .distinctBy { "${it.source.name}:${it.packageName}" }
-            return if (q.isBlank()) merged else merged.sortedBy { rankSearchMatch(it, q) }
+            val iconByPkg = HashMap<String, String>()
+            for (item in localMatches + remoteApps) {
+                if (item.iconUrl.isNotBlank() && iconByPkg[item.packageName].isNullOrBlank()) {
+                    iconByPkg[item.packageName] = item.iconUrl
+                }
+            }
+            val deduped = (localMatches + remoteApps)
+                .sortedWith(
+                    compareBy<StoreApp> { rankSearchMatch(it, q) }
+                        .thenBy {
+                            when (it.source) {
+                                CatalogSource.OBTAINIUM -> 0
+                                CatalogSource.PLAY -> 1
+                                CatalogSource.FDROID -> 2
+                                CatalogSource.APTOIDE -> 3
+                                CatalogSource.DIRECT -> 4
+                            }
+                        }
+                )
+                .distinctBy { it.packageName }
+                .map { app ->
+                    if (app.iconUrl.isBlank()) {
+                        val fallbackIcon = iconByPkg[app.packageName]
+                        if (!fallbackIcon.isNullOrBlank()) app.copy(iconUrl = fallbackIcon) else app
+                    } else {
+                        app
+                    }
+                }
+            return if (q.isBlank()) deduped else deduped.sortedBy { rankSearchMatch(it, q) }
+        }
+
+        fun submitSearchGrid(list: List<StoreApp>, subtitle: String, moveFocus: Boolean = false) {
+            gridAdapter.submit(list, installedMap)
+            searchSubView.text = subtitle
+            if (moveFocus) {
+                grid.scrollToPosition(0)
+                grid.post { grid.getChildAt(0)?.requestFocus() ?: grid.requestFocus() }
+            } else if (!grid.hasFocus()) {
+                grid.scrollToPosition(0)
+            }
         }
 
         fun executeRemoteQuery(q: String, gen: Int, moveFocus: Boolean) {
             if (q.isEmpty()) return
+            val stateLock = Any()
+            var verifiedList: List<StoreApp>? = null
+            var playList: List<StoreApp>? = null
+
+            fun publishPartial() {
+                if (searchGeneration.get() != gen && !moveFocus) return
+                val mergedRemote = synchronized(stateLock) {
+                    val p = playList.orEmpty()
+                    val v = verifiedList.orEmpty()
+                    (p + v).distinctBy { it.packageName }
+                }
+                val bothDone = synchronized(stateLock) { verifiedList != null && playList != null }
+                val combined = combineAndSort(q, mergedRemote, remoteDone = bothDone && mergedRemote.isNotEmpty())
+                val pCount = synchronized(stateLock) { playList?.size ?: 0 }
+                val vCount = synchronized(stateLock) { verifiedList?.size ?: 0 }
+
+                val statusMsg = if (!bothDone) {
+                    "Showing ${combined.size} matches • loading remaining store results..."
+                } else if (prefs.playAuthToken.isNotBlank()) {
+                    "Showing ${combined.size} results ($pCount Play, $vCount Verified) • Press Down to browse"
+                } else {
+                    "Showing ${combined.size} results across sources • Press Down to browse"
+                }
+
+                mainHandler.post {
+                    if (bothDone && searchGeneration.get() == gen) {
+                        lastLiveRemoteQuery = q.lowercase()
+                    }
+                    if (searchGeneration.get() == gen || moveFocus) {
+                        submitSearchGrid(combined, statusMsg, moveFocus = moveFocus && bothDone)
+                    }
+                }
+            }
+
+            // Concurrent Verified APK fetch
             searchWorker.execute {
                 if (searchGeneration.get() != gen && !moveFocus) return@execute
-
-                // 1. Always query Aptoide Trusted APK catalog (reliable for Instagram, X, Netflix, MX Player, YouTube)
                 val verifiedRaw = FerroNative.nativeSearchVerifiedApks(q, profile.abisCsv)
-                val verifiedApps = if (!verifiedRaw.startsWith("ERR:")) {
+                val vApps = if (!verifiedRaw.startsWith("ERR:")) {
                     runCatching { StoreApp.parseJsonArray(verifiedRaw) }.getOrDefault(emptyList())
                 } else {
                     appendLog("Verified APK search warning: $verifiedRaw")
                     emptyList()
                 }
-                if (verifiedApps.isNotEmpty()) {
-                    db.upsertApps(verifiedApps)
-                }
+                if (vApps.isNotEmpty()) db.upsertApps(vApps)
+                synchronized(stateLock) { verifiedList = vApps }
+                publishPartial()
+            }
 
-                // 2. Also query Google Play FDFE (using active session or refreshing if expired)
-                var playApps = emptyList<StoreApp>()
+            // Concurrent Google Play Store fetch
+            searchWorker.execute {
+                if (searchGeneration.get() != gen && !moveFocus) return@execute
+                var pApps = emptyList<StoreApp>()
                 val playSession = prefs.playSessionJson()
                 if (playSession.isNotBlank() || (prefs.playAuthMode != "NONE" && ensurePlaySessionBlocking())) {
                     var raw = FerroNative.nativePlaySearch(
@@ -1293,32 +1367,14 @@ class MainActivity : Activity() {
                         }
                     }
                     if (!raw.startsWith("ERR:")) {
-                        playApps = runCatching { StoreApp.parseJsonArray(raw) }.getOrDefault(emptyList())
-                        if (playApps.isNotEmpty()) db.upsertApps(playApps)
+                        pApps = runCatching { StoreApp.parseJsonArray(raw) }.getOrDefault(emptyList())
+                        if (pApps.isNotEmpty()) db.upsertApps(pApps)
                     } else {
                         appendLog("Play search error: $raw")
                     }
                 }
-
-                val remoteAll = (playApps + verifiedApps).distinctBy { it.packageName }
-                lastLiveRemoteQuery = q.lowercase()
-
-                if (searchGeneration.get() == gen || moveFocus) {
-                    val combined = combineAndSort(q, remoteAll, remoteDone = true)
-                    mainHandler.post {
-                        if (searchGeneration.get() == gen || moveFocus) {
-                            gridAdapter.submit(combined, installedMap)
-                            searchSubView.text = if (prefs.playAuthToken.isNotBlank()) {
-                                "Showing ${combined.size} results (${playApps.size} Play, ${verifiedApps.size} Verified) • Press Down to browse"
-                            } else {
-                                "Showing ${combined.size} results across sources • Press Down to browse"
-                            }
-                            if (moveFocus) {
-                                grid.post { grid.getChildAt(0)?.requestFocus() ?: grid.requestFocus() }
-                            }
-                        }
-                    }
-                }
+                synchronized(stateLock) { playList = pApps }
+                publishPartial()
             }
         }
 
@@ -1326,18 +1382,18 @@ class MainActivity : Activity() {
             val q = searchBox.text.toString().trim()
             val gen = searchGeneration.incrementAndGet()
 
-            searchWorker.execute {
+            localSearchExecutor.execute {
                 val res = combineAndSort(q, emptyList())
                 mainHandler.post {
                     if (searchGeneration.get() == gen) {
-                        gridAdapter.submit(res, installedMap)
-                        searchSubView.text = if (q.isEmpty()) {
+                        val sub = if (q.isEmpty()) {
                             searchIdleSubtitle()
                         } else if (q.length >= 2) {
-                            "Showing ${res.size} local matches • fetching store APKs..."
+                            "Showing ${res.size} local matches • fetching Play & Verified APKs..."
                         } else {
                             "Showing ${res.size} results"
                         }
+                        submitSearchGrid(res, sub, moveFocus = false)
                     }
                 }
             }
@@ -1347,7 +1403,7 @@ class MainActivity : Activity() {
                 if (!q.equals(lastLiveRemoteQuery, ignoreCase = true)) {
                     val task = Runnable { executeRemoteQuery(q, gen, moveFocus = false) }
                     pendingRemoteRunnable = task
-                    mainHandler.postDelayed(task, 420L)
+                    mainHandler.postDelayed(task, 260L)
                 }
             }
         }

@@ -633,62 +633,77 @@ pub fn play_search(
         return Ok(Vec::new());
     }
     let agent = api_agent();
-    let encoded_q = percent_encode(q);
-    let url = format!("https://android.clients.google.com/fdfe/search?c=3&q={encoded_q}");
     let mut docs = Vec::new();
     let mut auth_err: Option<String> = None;
 
-    match apply_fdfe_headers(agent.get(&url), &ctx, sdk_int, supported_abis).call() {
-        Ok(resp) => {
-            let mut bytes = Vec::new();
-            if std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes).is_ok() {
-                collect_doc_v2(&bytes, &mut docs);
-            }
+    // Fast path: Play Web Search + single /fdfe/bulkDetails (~0.9s total, avoids slow /fdfe/search 429s)
+    if let Ok(mut web_pkgs) = play_web_search_packages(&agent, q) {
+        if !is_arm64_device(supported_abis)
+            && q.to_ascii_lowercase().contains("instagram")
+            && !web_pkgs.iter().any(|p| p == "com.instagram.lite")
+        {
+            web_pkgs.insert(0, "com.instagram.lite".to_string());
         }
-        Err(ureq::Error::Status(code, _)) if code == 401 || code == 403 => {
-            return Err(format!("Play FDFE search failed: status code {code}"));
-        }
-        Err(e) => {
-            auth_err = Some(format!("Play FDFE search failed: {e}"));
-        }
-    }
-
-    if docs.is_empty() {
-        if let Ok(mut web_pkgs) = play_web_search_packages(&agent, q) {
-            if !is_arm64_device(supported_abis)
-                && q.to_ascii_lowercase().contains("instagram")
-                && !web_pkgs.iter().any(|p| p == "com.instagram.lite")
-            {
-                web_pkgs.insert(0, "com.instagram.lite".to_string());
-            }
-            if !web_pkgs.is_empty() {
-                match fetch_play_bulk_details(&agent, &ctx, &web_pkgs, sdk_int, supported_abis) {
-                    Ok(bulk) if !bulk.is_empty() => docs = bulk,
-                    Err(e) if e.contains("401") || e.contains("403") => return Err(e),
-                    _ => {
-                        for pkg in web_pkgs.iter().take(6) {
-                            if let Ok(d) = fetch_play_doc_details(&agent, &ctx, pkg, sdk_int, supported_abis) {
-                                docs.push(d);
+        if !web_pkgs.is_empty() {
+            match fetch_play_bulk_details(&agent, &ctx, &web_pkgs, sdk_int, supported_abis) {
+                Ok(bulk) if !bulk.is_empty() => {
+                    for pkg in &web_pkgs {
+                        if let Some(d) = bulk.iter().find(|x| &x.package_name == pkg) {
+                            if !docs.iter().any(|x: &ParsedDoc| x.package_name == d.package_name) {
+                                docs.push(d.clone());
                             }
                         }
                     }
+                    for d in bulk {
+                        if !docs.iter().any(|x: &ParsedDoc| x.package_name == d.package_name) {
+                            docs.push(d);
+                        }
+                    }
+                }
+                Err(e) if e.contains("401") || e.contains("403") => return Err(e),
+                Err(e) => {
+                    auth_err = Some(e);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Fallback path: classic /fdfe/search if web search gave no compatible results
+    if docs.is_empty() {
+        let encoded_q = percent_encode(q);
+        let url = format!("https://android.clients.google.com/fdfe/search?c=3&q={encoded_q}");
+        match apply_fdfe_headers(agent.get(&url), &ctx, sdk_int, supported_abis).call() {
+            Ok(resp) => {
+                let mut bytes = Vec::new();
+                if std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes).is_ok() {
+                    collect_doc_v2(&bytes, &mut docs);
+                }
+            }
+            Err(ureq::Error::Status(code, _)) if code == 401 || code == 403 => {
+                return Err(format!("Play FDFE search failed: status code {code}"));
+            }
+            Err(e) => {
+                if auth_err.is_none() {
+                    auth_err = Some(format!("Play FDFE search failed: {e}"));
                 }
             }
         }
-    } else {
-        // Enrich FDFE search cards with full Play descriptions via single bulkDetails call
-        let pkgs: Vec<String> = docs.iter().take(15).map(|d| d.package_name.clone()).collect();
-        if let Ok(enriched) = fetch_play_bulk_details(&agent, &ctx, &pkgs, sdk_int, supported_abis) {
-            for e_doc in enriched {
-                if let Some(existing) = docs.iter_mut().find(|d| d.package_name == e_doc.package_name) {
-                    if e_doc.description.len() > existing.description.len() {
-                        existing.description = e_doc.description;
-                    }
-                    if e_doc.install_size > 0 && existing.install_size <= 0 {
-                        existing.install_size = e_doc.install_size;
-                    }
-                    if existing.icon_url.is_empty() && !e_doc.icon_url.is_empty() {
-                        existing.icon_url = e_doc.icon_url;
+
+        if !docs.is_empty() {
+            let pkgs: Vec<String> = docs.iter().take(15).map(|d| d.package_name.clone()).collect();
+            if let Ok(enriched) = fetch_play_bulk_details(&agent, &ctx, &pkgs, sdk_int, supported_abis) {
+                for e_doc in enriched {
+                    if let Some(existing) = docs.iter_mut().find(|d| d.package_name == e_doc.package_name) {
+                        if e_doc.description.len() > existing.description.len() {
+                            existing.description = e_doc.description;
+                        }
+                        if e_doc.install_size > 0 && existing.install_size <= 0 {
+                            existing.install_size = e_doc.install_size;
+                        }
+                        if existing.icon_url.is_empty() && !e_doc.icon_url.is_empty() {
+                            existing.icon_url = e_doc.icon_url;
+                        }
                     }
                 }
             }
@@ -1072,6 +1087,7 @@ impl<'a> ProtoCursor<'a> {
                 }
             }
             2 => self.read_bytes().is_some(),
+            3 => self.skip_group(),
             5 => {
                 if self.pos + 4 <= self.buf.len() {
                     self.pos += 4;
@@ -1082,6 +1098,50 @@ impl<'a> ProtoCursor<'a> {
             }
             _ => false,
         }
+    }
+
+    fn skip_group(&mut self) -> bool {
+        let mut depth = 1usize;
+        while depth > 0 {
+            let Some((_, wt)) = self.next_field() else {
+                return false;
+            };
+            match wt {
+                0 => {
+                    if self.read_varint().is_none() {
+                        return false;
+                    }
+                }
+                1 => {
+                    if self.pos + 8 <= self.buf.len() {
+                        self.pos += 8;
+                    } else {
+                        return false;
+                    }
+                }
+                2 => {
+                    if self.read_bytes().is_none() {
+                        return false;
+                    }
+                }
+                3 => {
+                    depth += 1;
+                    if depth > 16 {
+                        return false;
+                    }
+                }
+                4 => depth -= 1,
+                5 => {
+                    if self.pos + 4 <= self.buf.len() {
+                        self.pos += 4;
+                    } else {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
     }
 }
 
@@ -1521,5 +1581,34 @@ mod tests {
         let parsed = try_parse_doc_v2(&doc_ok).expect("valid doc");
         assert_eq!(parsed.version_code, 1_123_078_062);
         assert_eq!(parsed.description, "Full description");
+    }
+
+    #[test]
+    fn test_parse_doc_image_skips_proto2_group() {
+        let mut img_bytes = Vec::new();
+        img_bytes.extend_from_slice(&pb_field_varint(1, 4));
+        // Proto2 group (field 2, wire type 3 ... wire type 4) before field 5 (imageUrl)
+        write_varint(&mut img_bytes, (2 << 3) | 3);
+        img_bytes.extend_from_slice(&pb_field_varint(3, 512));
+        img_bytes.extend_from_slice(&pb_field_varint(4, 512));
+        write_varint(&mut img_bytes, (2 << 3) | 4);
+        img_bytes.extend_from_slice(&pb_field_bytes(
+            5,
+            b"https://play-lh.googleusercontent.com/test_icon",
+        ));
+
+        let app_details = pb_field_varint(3, 12345);
+        let doc = [
+            pb_field_bytes(1, b"com.instagram.lite"),
+            pb_field_bytes(5, b"Instagram Lite"),
+            pb_field_bytes(10, &img_bytes),
+            pb_field_bytes(13, &pb_field_bytes(1, &app_details)),
+        ]
+        .concat();
+        let parsed = try_parse_doc_v2(&doc).expect("valid doc with image group");
+        assert_eq!(
+            parsed.icon_url,
+            "https://play-lh.googleusercontent.com/test_icon"
+        );
     }
 }
