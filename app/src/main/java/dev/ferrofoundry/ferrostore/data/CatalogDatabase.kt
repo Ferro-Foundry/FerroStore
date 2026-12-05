@@ -84,6 +84,18 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             db.execSQL("DROP TABLE IF EXISTS fdroid_repos")
             onCreate(db)
         } else {
+            if (oldVersion < 5) {
+                db.delete(
+                    "github_repos",
+                    "id = ? OR owner_repo = ?",
+                    arrayOf("aerial-views", "theothernt/AerialViews")
+                )
+                db.delete(
+                    "apps",
+                    "package_name = ? OR repo_name = ?",
+                    arrayOf("com.neilturner.aerialviews", "theothernt/AerialViews")
+                )
+            }
             seedDefaults(db)
         }
     }
@@ -113,7 +125,7 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             TrackedGitHubRepo("jellyfin-tv", "jellyfin/jellyfin-androidtv", "org.jellyfin.androidtv", "Jellyfin for Android TV", "Media & Streaming", TvCompatTier.TV_NATIVE),
             TrackedGitHubRepo("nova-player", "nova-video-player/aos-AVP", "org.courville.nova", "Nova Video Player", "Media & Streaming", TvCompatTier.TV_NATIVE),
             TrackedGitHubRepo("tv-bro", "truefedex/tv-bro", "com.phlox.tvwebbrowser", "TV Bro Browser", "Internet & TV", TvCompatTier.TV_NATIVE),
-            TrackedGitHubRepo("aerial-views", "theothernt/AerialViews", "com.neilturner.aerialviews", "Aerial Views", "TV Utilities", TvCompatTier.TV_NATIVE),
+            TrackedGitHubRepo("tvos-launcher", "techgenius1/tvOS-Launcher", "com.techgenius.tvoslauncher", "tvOS Launcher", "TV Utilities", TvCompatTier.TV_NATIVE),
             TrackedGitHubRepo("localsend", "localsend/localsend", "org.localsend.localsend_app", "LocalSend", "Tools & Transfer", TvCompatTier.TV_COMPATIBLE),
             TrackedGitHubRepo("obtainium", "ImranR98/Obtainium", "dev.imranr.obtainium", "Obtainium", "App Stores & Ecosystem", TvCompatTier.TV_COMPATIBLE),
             TrackedGitHubRepo("aurora-store", "whyorean/AuroraStore", "com.aurora.store", "Aurora Store", "App Stores & Ecosystem", TvCompatTier.TV_COMPATIBLE),
@@ -452,6 +464,6 @@ class CatalogDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
     companion object {
         private const val DB_NAME = "ferrostore_catalog.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
     }
 }

@@ -1,9 +1,11 @@
 use crate::adb::{AdbKeyPair, LoopbackAdbClient};
+use crate::cancel::check_cancelled;
 use crate::catalog::{download_agent, fetch_aptoide_meta_bundle};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zip::ZipArchive;
 
@@ -15,8 +17,10 @@ pub fn download_and_install(
     expected_sha256: &str,
     expected_size: i64,
     cache_dir: &Path,
+    cancel: &AtomicBool,
     mut on_progress: impl FnMut(&str, i64, i64),
 ) -> Result<String, String> {
+    check_cancelled(cancel)?;
     let key_pair = AdbKeyPair::load_or_create(key_dir)?;
     let url_no_query = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
     let is_split_archive = url_no_query.ends_with(".apks")
@@ -25,7 +29,8 @@ pub fn download_and_install(
 
     let agent = download_agent();
     on_progress("Connecting to APK mirror...", 0, expected_size);
-    let resp = open_download_with_retry(&agent, &[url])?;
+    let resp = open_download_with_retry(&agent, &[url], cancel)?;
+    check_cancelled(cancel)?;
 
     let header_len = resp
         .header("Content-Length")
@@ -38,9 +43,10 @@ pub fn download_and_install(
         let mut adb = LoopbackAdbClient::connect(&key_pair, host, port, || {
             on_progress("Approve 'Allow USB debugging' on TV...", 0, known_len);
         })?;
+        check_cancelled(cancel)?;
         let mut reader = BufReader::with_capacity(32 * 1024, resp.into_reader());
         let mut last_tick = Instant::now();
-        let out = adb.install_single_stream(&mut reader, known_len as u64, |written, total| {
+        let out = adb.install_single_stream(&mut reader, known_len as u64, cancel, |written, total| {
             if last_tick.elapsed() >= Duration::from_millis(120) || written >= total {
                 on_progress("Streaming APK directly to pm...", written as i64, total as i64);
                 last_tick = Instant::now();
@@ -64,15 +70,18 @@ pub fn download_and_install(
             expected_sha256,
             known_len,
             "Downloading...",
+            cancel,
             &mut on_progress,
         )?;
+        check_cancelled(cancel)?;
 
         let mut adb = LoopbackAdbClient::connect(&key_pair, host, port, || {
             on_progress("Approve 'Allow USB debugging' on TV...", 0, total_read as i64);
         })?;
+        check_cancelled(cancel)?;
 
         if is_split_archive {
-            install_zip_splits(&mut adb, &staged_path, &staging_dir, &mut on_progress)
+            install_zip_splits(&mut adb, &staged_path, &staging_dir, cancel, &mut on_progress)
         } else {
             let mut f =
                 File::open(&staged_path).map_err(|e| format!("reopen staged apk failed: {e}"))?;
@@ -81,13 +90,13 @@ pub fn download_and_install(
                 .map_err(|e| format!("stat staged apk failed: {e}"))?
                 .len();
             let mut last_tick = Instant::now();
-            let out = adb.install_single_stream(&mut f, size, |written, total| {
+            let out = adb.install_single_stream(&mut f, size, cancel, |written, total| {
                 if last_tick.elapsed() >= Duration::from_millis(120) || written >= total {
                     on_progress("Installing via pm install-write...", written as i64, total as i64);
                     last_tick = Instant::now();
                 }
             })?;
-            Ok(format!("Installed silently: {out}"))
+            Ok(format!("Installed: {out}"))
         }
     })();
 
@@ -108,15 +117,18 @@ pub fn install_local_apk(
         .map_err(|e| format!("stat local APK failed: {e}"))?
         .len();
     let mut adb = LoopbackAdbClient::connect(&key_pair, host, port, || {})?;
-    adb.install_single_stream(&mut file, size, |_, _| {})
+    let no_cancel = AtomicBool::new(false);
+    adb.install_single_stream(&mut file, size, &no_cancel, |_, _| {})
 }
 
 fn install_zip_splits(
     adb: &mut LoopbackAdbClient,
     bundle_path: &Path,
     staging_dir: &Path,
+    cancel: &AtomicBool,
     on_progress: &mut impl FnMut(&str, i64, i64),
 ) -> Result<String, String> {
+    check_cancelled(cancel)?;
     let file = File::open(bundle_path).map_err(|e| format!("open split bundle failed: {e}"))?;
     let mut archive = ZipArchive::new(file).map_err(|e| format!("invalid ZIP split bundle: {e}"))?;
 
@@ -128,6 +140,7 @@ fn install_zip_splits(
 
     let result = (|| -> Result<String, String> {
         for i in 0..archive.len() {
+            check_cancelled(cancel)?;
             let mut entry = archive
                 .by_index(i)
                 .map_err(|e| format!("zip entry read failed: {e}"))?;
@@ -148,7 +161,7 @@ fn install_zip_splits(
         }
 
         let mut last_tick = Instant::now();
-        let out = adb.install_split_files(&extracted, |split_name, written, total| {
+        let out = adb.install_split_files(&extracted, cancel, |split_name, written, total| {
             if last_tick.elapsed() >= Duration::from_millis(120) || written >= total {
                 on_progress(&format!("Split: {split_name}"), written as i64, total as i64);
                 last_tick = Instant::now();
@@ -169,8 +182,10 @@ fn stage_response_to_file(
     expected_sha256: &str,
     known_len: i64,
     label: &str,
+    cancel: &AtomicBool,
     on_progress: &mut impl FnMut(&str, i64, i64),
 ) -> Result<u64, String> {
+    check_cancelled(cancel)?;
     let mut reader = BufReader::with_capacity(32 * 1024, resp.into_reader());
     let mut out_file =
         File::create(staged_path).map_err(|e| format!("create staging file failed: {e}"))?;
@@ -185,9 +200,11 @@ fn stage_response_to_file(
     let mut last_tick = Instant::now();
 
     loop {
+        check_cancelled(cancel)?;
         let n = reader
             .read(&mut buf)
             .map_err(|e| format!("download read failed: {e}"))?;
+        check_cancelled(cancel)?;
         if n == 0 {
             break;
         }
@@ -231,12 +248,15 @@ pub fn install_verified_app(
     fallback_size: i64,
     supported_abis: &[String],
     cache_dir: &Path,
+    cancel: &AtomicBool,
     mut on_progress: impl FnMut(&str, i64, i64),
 ) -> Result<String, String> {
+    check_cancelled(cancel)?;
     on_progress("Resolving Verified APK metadata & splits...", 0, 0);
     let bundle = match fetch_aptoide_meta_bundle(package_name, supported_abis) {
         Ok(b) => b,
         Err(e) => {
+            check_cancelled(cancel)?;
             if e.contains("no compatible") || !fallback_url.starts_with("http") {
                 return Err(e);
             }
@@ -248,17 +268,20 @@ pub fn install_verified_app(
                 fallback_sha256,
                 fallback_size,
                 cache_dir,
+                cancel,
                 on_progress,
             );
         }
     };
+    check_cancelled(cancel)?;
 
     if bundle.splits.is_empty() {
         let key_pair = AdbKeyPair::load_or_create(key_dir)?;
         let agent = download_agent();
         let url_refs: Vec<&str> = bundle.base_urls.iter().map(String::as_str).collect();
         on_progress("Connecting to Verified APK CDN...", 0, bundle.base_size);
-        let resp = open_download_with_retry(&agent, &url_refs)?;
+        let resp = open_download_with_retry(&agent, &url_refs, cancel)?;
+        check_cancelled(cancel)?;
         let header_len = resp
             .header("Content-Length")
             .and_then(|v| v.parse::<i64>().ok())
@@ -269,9 +292,10 @@ pub fn install_verified_app(
             let mut adb = LoopbackAdbClient::connect(&key_pair, host, port, || {
                 on_progress("Approve 'Allow USB debugging' on TV...", 0, known_len);
             })?;
+            check_cancelled(cancel)?;
             let mut reader = BufReader::with_capacity(32 * 1024, resp.into_reader());
             let mut last_tick = Instant::now();
-            let out = adb.install_single_stream(&mut reader, known_len as u64, |written, total| {
+            let out = adb.install_single_stream(&mut reader, known_len as u64, cancel, |written, total| {
                 if last_tick.elapsed() >= Duration::from_millis(120) || written >= total {
                     on_progress("Streaming APK directly to pm...", written as i64, total as i64);
                     last_tick = Instant::now();
@@ -294,22 +318,25 @@ pub fn install_verified_app(
                 &bundle.base_sha256,
                 known_len,
                 "Downloading...",
+                cancel,
                 &mut on_progress,
             )?;
+            check_cancelled(cancel)?;
             let mut adb = LoopbackAdbClient::connect(&key_pair, host, port, || {
                 on_progress("Approve 'Allow USB debugging' on TV...", 0, total_read as i64);
             })?;
+            check_cancelled(cancel)?;
             let mut f =
                 File::open(&staged_path).map_err(|e| format!("reopen staged apk failed: {e}"))?;
             let size = f.metadata().map_err(|e| format!("stat failed: {e}"))?.len();
             let mut last_tick = Instant::now();
-            let out = adb.install_single_stream(&mut f, size, |written, total| {
+            let out = adb.install_single_stream(&mut f, size, cancel, |written, total| {
                 if last_tick.elapsed() >= Duration::from_millis(120) || written >= total {
                     on_progress("Installing via pm install-write...", written as i64, total as i64);
                     last_tick = Instant::now();
                 }
             })?;
-            Ok(format!("Installed silently: {out}"))
+            Ok(format!("Installed: {out}"))
         })();
         let _ = fs::remove_file(&staged_path);
         return res;
@@ -338,31 +365,43 @@ pub fn install_verified_app(
     let mut downloaded: Vec<(String, PathBuf, u64)> = Vec::new();
     let res = (|| -> Result<String, String> {
         for (idx, (name, urls, sha, expected)) in targets.iter().enumerate() {
+            check_cancelled(cancel)?;
             let url_refs: Vec<&str> = urls.iter().map(String::as_str).collect();
             on_progress(&format!("Downloading {name}..."), 0, *expected);
-            let resp = open_download_with_retry(&agent, &url_refs)?;
+            let resp = open_download_with_retry(&agent, &url_refs, cancel)?;
+            check_cancelled(cancel)?;
             let header_len = resp
                 .header("Content-Length")
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(-1);
             let known_len = if header_len > 0 { header_len } else { *expected };
             let out_path = staging_dir.join(format!("verified_{stamp}_{idx}.apk"));
-            let written = stage_response_to_file(
+            let write_res = stage_response_to_file(
                 resp,
                 &out_path,
                 sha,
                 known_len,
                 &format!("Downloading {name}..."),
+                cancel,
                 &mut on_progress,
-            )?;
+            );
+            let written = match write_res {
+                Ok(w) => w,
+                Err(e) => {
+                    let _ = fs::remove_file(&out_path);
+                    return Err(e);
+                }
+            };
             downloaded.push((name.clone(), out_path, written));
         }
 
+        check_cancelled(cancel)?;
         let mut adb = LoopbackAdbClient::connect(&key_pair, host, port, || {
             on_progress("Approve 'Allow USB debugging' on TV...", 0, 0);
         })?;
+        check_cancelled(cancel)?;
         let mut last_tick = Instant::now();
-        let out = adb.install_split_files(&downloaded, |split_name, written, total| {
+        let out = adb.install_split_files(&downloaded, cancel, |split_name, written, total| {
             if last_tick.elapsed() >= Duration::from_millis(120) || written >= total {
                 on_progress(&format!("Installing {split_name}..."), written as i64, total as i64);
                 last_tick = Instant::now();
@@ -377,18 +416,27 @@ pub fn install_verified_app(
     res
 }
 
-fn open_download_with_retry(agent: &ureq::Agent, urls: &[&str]) -> Result<ureq::Response, String> {
+fn open_download_with_retry(
+    agent: &ureq::Agent,
+    urls: &[&str],
+    cancel: &AtomicBool,
+) -> Result<ureq::Response, String> {
     if urls.is_empty() {
         return Err("Empty download URL".to_string());
     }
     let mut last_err = String::new();
     for attempt in 0..3 {
+        check_cancelled(cancel)?;
         if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(550 * attempt as u64));
+            for _ in 0..(attempt * 5) {
+                check_cancelled(cancel)?;
+                std::thread::sleep(Duration::from_millis(110));
+            }
         }
         let url = urls[attempt % urls.len()];
         match agent.get(url).call() {
             Ok(resp) => {
+                check_cancelled(cancel)?;
                 let is_html = resp
                     .header("Content-Type")
                     .map_or(false, |ct| ct.to_ascii_lowercase().starts_with("text/html"));
@@ -399,6 +447,7 @@ fn open_download_with_retry(agent: &ureq::Agent, urls: &[&str]) -> Result<ureq::
                 return Ok(resp);
             }
             Err(e) => {
+                check_cancelled(cancel)?;
                 last_err = format!("HTTP download failed: {e}");
             }
         }

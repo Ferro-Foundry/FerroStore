@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -23,6 +24,7 @@ import android.widget.TextView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import dev.ferrofoundry.ferrostore.compat.LandscapeOverlayService
 import dev.ferrofoundry.ferrostore.core.FerroNative
 import dev.ferrofoundry.ferrostore.core.MicroGAuthBridge
 import dev.ferrofoundry.ferrostore.core.MicroGTokenOutcome
@@ -79,6 +81,19 @@ class MainActivity : Activity() {
     private val installWorker = Executors.newSingleThreadExecutor()
     private val searchGeneration = java.util.concurrent.atomic.AtomicInteger(0)
 
+    private data class ActiveInstallJob(
+        val jobId: Long,
+        val keys: Set<String>,
+        val label: String,
+        val cancelled: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false)
+    )
+
+    private val nextInstallJobId = java.util.concurrent.atomic.AtomicLong(1L)
+    private val activeJobsLock = Any()
+    private val activeInstallJobs = LinkedHashMap<Long, ActiveInstallJob>()
+    private var detailPrimaryBtn: TextView? = null
+    private var detailPrimaryApp: StoreApp? = null
+
     private data class NavRowViews(
         val container: LinearLayout,
         val iconDrawable: NavVectorDrawable,
@@ -128,7 +143,7 @@ class MainActivity : Activity() {
         microGBridge = MicroGAuthBridge(applicationContext)
         iconLoader = IconLoader(applicationContext)
         cardWidthPx = computeThreeColumnCardWidth()
-        diagLogs += "FerroStore v0.8.0-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
+        diagLogs += "FerroStore v0.8.1-rust • ${profile.model} (API ${profile.sdkInt}, ${profile.primaryAbi})"
 
         setContentView(buildRootLayout())
         reloadLocalState(autoSyncOnStartup = true)
@@ -769,7 +784,7 @@ class MainActivity : Activity() {
                 totalCatalogCount = totalCount
                 installedMap = inst
                 updateNavHighlight()
-                if (reRenderIfIdle && (wasEmpty || !contentHost.hasFocus() || selectedApp != null)) {
+                if (reRenderIfIdle && (wasEmpty || !contentHost.hasFocus() || selectedApp != null || activeTab == Tab.UPDATES)) {
                     renderActiveView()
                 }
                 if (autoSyncOnStartup) {
@@ -910,6 +925,8 @@ class MainActivity : Activity() {
     }
 
     private fun renderActiveView() {
+        detailPrimaryBtn = null
+        detailPrimaryApp = null
         contentHost.removeAllViews()
         val app = selectedApp
         val view = if (app != null) {
@@ -991,7 +1008,7 @@ class MainActivity : Activity() {
                 background = makeGlassSurface(FerroPalette.CARD_IDLE, FerroPalette.CARD_IDLE, FerroPalette.STROKE_CARD, dp(1), dp(18).toFloat())
             })
         } else {
-            val featured = catalogApps.firstOrNull { it.packageName == "com.neilturner.aerialviews" }
+            val featured = catalogApps.firstOrNull { it.packageName == "com.techgenius.tvoslauncher" }
                 ?: catalogApps.firstOrNull { it.compatTier.name == "TV_NATIVE" }
                 ?: catalogApps.first()
             val featInst = resolveInstalledApp(featured)
@@ -1483,7 +1500,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         if (updatable.isNotEmpty()) {
-            header.addView(makeTvButton(this, "Update All Silently", primary = true) {
+            header.addView(makeTvButton(this, "Update All", primary = true) {
                 updatable.forEach { enqueueAppInstall(it) }
             })
         }
@@ -1499,12 +1516,17 @@ class MainActivity : Activity() {
         } else {
             for (app in updatable) {
                 val curVer = resolveInstalledApp(app)?.versionName ?: "?"
+                val inFlight = findActiveJobFor(app) != null
                 col.addView(buildActionRow(
                     title = app.name,
                     subtitle = "${app.packageName} • v$curVer -> v${app.versionName} (${app.source.label})",
                     actions = listOf(
                         "Details" to { selectedApp = app; renderActiveView() },
-                        "Update" to { enqueueAppInstall(app) }
+                        if (inFlight) {
+                            "Cancel" to { cancelActiveInstall(app) }
+                        } else {
+                            "Update" to { enqueueAppInstall(app) }
+                        }
                     )
                 ))
             }
@@ -1616,7 +1638,7 @@ class MainActivity : Activity() {
         for ((label, mode) in listOf(
             "Keep Ratio" to "keep_ratio",
             "Portrait Box (9:16)" to "portrait_box",
-            "Auto-Fit" to "auto_fit"
+            "Landscape" to "auto_fit"
         )) {
             compatRow.addView(makeTvButton(this, label) {
                 launchAppWithCompatMode(app.packageName, mode)
@@ -1933,7 +1955,7 @@ class MainActivity : Activity() {
 
         // 4. Direct APK / Split-Bundle Sideload
         val directUrl = makeTvEditText(this, "http://192.168.1.10:8000/app.apk or https://.../bundle.apks")
-        col.addView(buildSectionCard("Direct URL / LAN Silent Sideload (.apk, .apks, .xapk, .apkm)", directUrl, "Silent Install") {
+        col.addView(buildSectionCard("Direct URL / LAN Sideload (.apk, .apks, .xapk, .apkm)", directUrl, "Install") {
             hideKeyboard(directUrl)
             val u = directUrl.text.toString().trim()
             if (u.startsWith("http")) {
@@ -2015,7 +2037,7 @@ class MainActivity : Activity() {
         }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
         })
-        rowCompat.addView(makeTvButton(this, "Auto-Fit") {
+        rowCompat.addView(makeTvButton(this, "Landscape Mode") {
             applyAspectSafeMode(allowResize = true)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
@@ -2053,7 +2075,7 @@ class MainActivity : Activity() {
         }.apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) }
         })
-        row2.addView(makeTvButton(this, "2. Test Silent Self-Reinstall") {
+        row2.addView(makeTvButton(this, "2. Test Self-Reinstall") {
             appendLog("Rust streaming self-APK via pm install-write...")
             installWorker.execute {
                 val res = FerroNative.nativeInstallLocalApk(
@@ -2168,17 +2190,15 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
         }
-        val installLabel = when {
-            hasUpdate -> "Update Silently to v${app.versionName}"
-            inst != null -> "Reinstall Silently"
-            else -> "Install Silently (${app.source.label})"
-        }
-        val installBtn = makeTvButton(this, installLabel, primary = true) { enqueueAppInstall(app) }.apply {
+        val installBtn = makeTvButton(this, "Install", primary = true) { }.apply {
             id = View.generateViewId()
             nextFocusUpId = id
             if (activeRailId != View.NO_ID) nextFocusLeftId = activeRailId
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
         }
+        detailPrimaryBtn = installBtn
+        detailPrimaryApp = app
+        refreshDetailPrimaryButton()
         actions.addView(installBtn)
         if (inst != null) {
             actions.addView(makeTvButton(this, "Open") { tracker.launchApp(targetPkg) }.apply {
@@ -2227,7 +2247,7 @@ class MainActivity : Activity() {
                 nextFocusUpId = installBtn.id
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) }
             })
-            compatActions.addView(makeTvButton(this, "Auto-Fit Landscape") {
+            compatActions.addView(makeTvButton(this, "Launch (Landscape)") {
                 launchAppWithCompatMode(targetPkg, "auto_fit")
             }.apply {
                 id = View.generateViewId()
@@ -2238,7 +2258,7 @@ class MainActivity : Activity() {
 
         if (app.compatTier.name == "TOUCH_MOUSE") {
             card.addView(TextView(this).apply {
-                text = "Phone/Tablet app: use 'Launch (Keep Ratio)' or 'Portrait Box (9:16)' if it has no landscape view so UI & text never stretch."
+                text = "Phone/Tablet app: use 'Launch (Landscape)' to fill screen, or 'Launch (Keep Ratio)' / 'Portrait Box (9:16)' for 9:16 layout."
                 textSize = 11.5f
                 typeface = FerroType.BODY
                 setTextColor(FerroPalette.AMBER)
@@ -2551,7 +2571,94 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun installKeysFor(app: StoreApp): Set<String> {
+        val keys = LinkedHashSet<String>()
+        if (app.packageName.isNotBlank()) keys += app.packageName
+        resolveInstalledApp(app)?.packageName?.takeIf { it.isNotBlank() }?.let { keys += it }
+        if (app.repoName.isNotBlank()) keys += "repo:${app.source.name}:${app.repoName}"
+        return keys
+    }
+
+    private fun findActiveJobFor(app: StoreApp): ActiveInstallJob? {
+        val keys = installKeysFor(app)
+        return synchronized(activeJobsLock) {
+            activeInstallJobs.values.firstOrNull { job ->
+                !job.cancelled.get() && job.keys.any { it in keys }
+            }
+        }
+    }
+
+    private fun cancelActiveInstall(app: StoreApp) {
+        val job = findActiveJobFor(app) ?: return
+        job.cancelled.set(true)
+        FerroNative.nativeCancelInstall(job.jobId)
+        showBanner("${app.name}: Cancelling...", 0xFF4A2C16.toInt())
+        mainHandler.post {
+            refreshDetailPrimaryButton()
+            if (activeTab == Tab.UPDATES && selectedApp == null) {
+                renderActiveView()
+            }
+        }
+    }
+
+    private fun applyButtonPalette(btn: TextView, label: String, danger: Boolean = false, primary: Boolean = true) {
+        btn.text = label
+        val idleBg = when {
+            danger -> 0xFF7A2222.toInt()
+            primary -> FerroPalette.ACCENT
+            else -> FerroPalette.PILL_IDLE
+        }
+        val focusBg = when {
+            danger -> 0xFFB53333.toInt()
+            primary -> FerroPalette.ACCENT_GLOW
+            else -> FerroPalette.ACCENT
+        }
+        btn.setTextColor(Color.WHITE)
+        btn.background = makeLiquidGlassDrawable(
+            context = this,
+            idleTop = idleBg,
+            idleBottom = idleBg,
+            focusTop = focusBg,
+            focusBottom = focusBg,
+            idleBorder = if (danger) 0x55FFFFFF else Color.TRANSPARENT,
+            focusBorder = 0xAAFFFFFF.toInt(),
+            radiusDp = 999
+        )
+    }
+
+    private fun refreshDetailPrimaryButton() {
+        val btn = detailPrimaryBtn ?: return
+        val app = detailPrimaryApp ?: return
+        if (selectedApp?.packageName != app.packageName || selectedApp?.source != app.source) return
+        val inst = resolveInstalledApp(app)
+        val hasUpdate = isUpdateAvailable(app, inst)
+        val keys = installKeysFor(app)
+        val matchingJob = synchronized(activeJobsLock) {
+            activeInstallJobs.values.firstOrNull { it.keys.any { k -> k in keys } }
+        }
+        when {
+            matchingJob != null && matchingJob.cancelled.get() -> {
+                applyButtonPalette(btn, "Cancelling...", danger = true, primary = false)
+                btn.setOnClickListener { }
+            }
+            matchingJob != null -> {
+                applyButtonPalette(btn, "Cancel", danger = true, primary = false)
+                btn.setOnClickListener { cancelActiveInstall(app) }
+            }
+            else -> {
+                val idleLabel = when {
+                    hasUpdate -> "Update to v${app.versionName}"
+                    inst != null -> "Reinstall"
+                    else -> "Install"
+                }
+                applyButtonPalette(btn, idleLabel, danger = false, primary = true)
+                btn.setOnClickListener { enqueueAppInstall(app) }
+            }
+        }
+    }
+
     private fun enqueueAppInstall(app: StoreApp) {
+        if (findActiveJobFor(app) != null) return
         val isPlayApp = app.source == CatalogSource.PLAY || app.downloadUrl.startsWith("play://")
         if (isPlayApp && prefs.playAuthToken.isBlank()) {
             showPlayAuthModal("Sign in with an Anonymous session or Google Account to install ${app.name} from Play Store.") {
@@ -2560,121 +2667,166 @@ class MainActivity : Activity() {
             return
         }
         val beforePkgs = if (app.packageName.startsWith("obt.")) installedMap.keys.toSet() else emptySet()
+        val job = ActiveInstallJob(
+            jobId = nextInstallJobId.getAndIncrement(),
+            keys = installKeysFor(app),
+            label = app.name
+        )
+        synchronized(activeJobsLock) {
+            activeInstallJobs[job.jobId] = job
+        }
+        mainHandler.post {
+            refreshDetailPrimaryButton()
+            if (activeTab == Tab.UPDATES && selectedApp == null) {
+                renderActiveView()
+            }
+        }
         showBanner("Queued ${app.name}...", 0xFF1F3A5F.toInt())
         installWorker.execute {
-            val res = if (isPlayApp) {
-                var playRes = FerroNative.nativePlayInstall(
-                    filesDir.absolutePath,
-                    prefs.adbHost,
-                    prefs.adbPort,
-                    prefs.playSessionJson(),
-                    prefs.playGsfId,
-                    app.packageName,
-                    app.versionCode,
-                    profile.sdkInt,
-                    profile.abisCsv,
-                    cacheDir.absolutePath,
-                    object : ProgressCallback {
-                        override fun onProgress(message: String, current: Long, total: Long) {
-                            val pct = if (total > 0L) " (${current * 100 / total}%)" else ""
-                            showBanner("${app.name}: $message$pct", 0xFF4A2C16.toInt())
-                        }
-                    }
-                )
-                if (playRes.startsWith("ERR:") && (playRes.contains("401") || playRes.contains("403") || playRes.contains("expired", ignoreCase = true))) {
-                    clearPlaySession()
-                    if (ensurePlaySessionBlocking()) {
-                        playRes = FerroNative.nativePlayInstall(
-                            filesDir.absolutePath,
-                            prefs.adbHost,
-                            prefs.adbPort,
-                            prefs.playSessionJson(),
-                            prefs.playGsfId,
-                            app.packageName,
-                            app.versionCode,
-                            profile.sdkInt,
-                            profile.abisCsv,
-                            cacheDir.absolutePath,
-                            object : ProgressCallback {
-                                override fun onProgress(message: String, current: Long, total: Long) {
-                                    val pct = if (total > 0L) " (${current * 100 / total}%)" else ""
-                                    showBanner("${app.name}: $message$pct", 0xFF4A2C16.toInt())
-                                }
+            val res = try {
+                if (job.cancelled.get()) {
+                    "CANCELLED: Cancelled by user"
+                } else if (isPlayApp) {
+                    var playRes = FerroNative.nativePlayInstall(
+                        job.jobId,
+                        filesDir.absolutePath,
+                        prefs.adbHost,
+                        prefs.adbPort,
+                        prefs.playSessionJson(),
+                        prefs.playGsfId,
+                        app.packageName,
+                        app.versionCode,
+                        profile.sdkInt,
+                        profile.abisCsv,
+                        cacheDir.absolutePath,
+                        object : ProgressCallback {
+                            override fun onProgress(message: String, current: Long, total: Long) {
+                                if (job.cancelled.get()) return
+                                val pct = if (total > 0L) " (${current * 100 / total}%)" else ""
+                                showBanner("${app.name}: $message$pct", 0xFF4A2C16.toInt())
                             }
-                        )
-                    }
-                }
-                if (playRes.startsWith("ERR:")) {
-                    val origPlayErr = playRes
-                    appendLog("Play install fallback for ${app.packageName}: $origPlayErr")
-                    showBanner("${app.name}: Play unavailable — trying Verified APK mirror...", 0xFF1F3A5F.toInt())
-                    val fallbackJson = FerroNative.nativeSearchVerifiedApks(app.packageName, profile.abisCsv)
-                    val fallbackApp = if (!fallbackJson.startsWith("ERR:")) {
-                        runCatching { StoreApp.parseJsonArray(fallbackJson) }
-                            .getOrDefault(emptyList())
-                            .firstOrNull { it.packageName == app.packageName && it.downloadUrl.startsWith("http") }
-                    } else null
-                    if (fallbackApp != null) {
-                        val mirrorRes = FerroNative.nativeInstallVerifiedApp(
-                            filesDir.absolutePath,
-                            prefs.adbHost,
-                            prefs.adbPort,
-                            fallbackApp.packageName,
-                            fallbackApp.downloadUrl,
-                            fallbackApp.sha256,
-                            fallbackApp.sizeBytes,
-                            profile.abisCsv,
-                            cacheDir.absolutePath,
-                            object : ProgressCallback {
-                                override fun onProgress(message: String, current: Long, total: Long) {
-                                    val pct = if (total > 0L) " (${current * 100 / total}%)" else ""
-                                    showBanner("${app.name}: $message$pct", 0xFF4A2C16.toInt())
+                        }
+                    )
+                    if (!job.cancelled.get() && !playRes.startsWith("CANCELLED:") &&
+                        playRes.startsWith("ERR:") && (playRes.contains("401") || playRes.contains("403") || playRes.contains("expired", ignoreCase = true))
+                    ) {
+                        clearPlaySession()
+                        if (ensurePlaySessionBlocking() && !job.cancelled.get()) {
+                            playRes = FerroNative.nativePlayInstall(
+                                job.jobId,
+                                filesDir.absolutePath,
+                                prefs.adbHost,
+                                prefs.adbPort,
+                                prefs.playSessionJson(),
+                                prefs.playGsfId,
+                                app.packageName,
+                                app.versionCode,
+                                profile.sdkInt,
+                                profile.abisCsv,
+                                cacheDir.absolutePath,
+                                object : ProgressCallback {
+                                    override fun onProgress(message: String, current: Long, total: Long) {
+                                        if (job.cancelled.get()) return
+                                        val pct = if (total > 0L) " (${current * 100 / total}%)" else ""
+                                        showBanner("${app.name}: $message$pct", 0xFF4A2C16.toInt())
+                                    }
                                 }
+                            )
+                        }
+                    }
+                    if (!job.cancelled.get() && !playRes.startsWith("CANCELLED:") && playRes.startsWith("ERR:")) {
+                        val origPlayErr = playRes
+                        appendLog("Play install fallback for ${app.packageName}: $origPlayErr")
+                        showBanner("${app.name}: Play unavailable — trying Verified APK mirror...", 0xFF1F3A5F.toInt())
+                        val fallbackJson = FerroNative.nativeSearchVerifiedApks(app.packageName, profile.abisCsv)
+                        val fallbackApp = if (!fallbackJson.startsWith("ERR:")) {
+                            runCatching { StoreApp.parseJsonArray(fallbackJson) }
+                                .getOrDefault(emptyList())
+                                .firstOrNull { it.packageName == app.packageName && it.downloadUrl.startsWith("http") }
+                        } else null
+                        if (fallbackApp != null && !job.cancelled.get()) {
+                            val mirrorRes = FerroNative.nativeInstallVerifiedApp(
+                                job.jobId,
+                                filesDir.absolutePath,
+                                prefs.adbHost,
+                                prefs.adbPort,
+                                fallbackApp.packageName,
+                                fallbackApp.downloadUrl,
+                                fallbackApp.sha256,
+                                fallbackApp.sizeBytes,
+                                profile.abisCsv,
+                                cacheDir.absolutePath,
+                                object : ProgressCallback {
+                                    override fun onProgress(message: String, current: Long, total: Long) {
+                                        if (job.cancelled.get()) return
+                                        val pct = if (total > 0L) " (${current * 100 / total}%)" else ""
+                                        showBanner("${app.name}: $message$pct", 0xFF4A2C16.toInt())
+                                    }
+                                }
+                            )
+                            playRes = when {
+                                mirrorRes.startsWith("CANCELLED:") -> mirrorRes
+                                mirrorRes.startsWith("OK:") -> "OK (Verified mirror fallback): ${mirrorRes.removePrefix("OK:").trim()}"
+                                else -> "$origPlayErr | Mirror fallback: ${mirrorRes.removePrefix("ERR:").trim()}"
                             }
-                        )
-                        playRes = if (mirrorRes.startsWith("OK:")) {
-                            "OK (Verified mirror fallback): ${mirrorRes.removePrefix("OK:").trim()}"
-                        } else {
-                            "$origPlayErr | Mirror fallback: ${mirrorRes.removePrefix("ERR:").trim()}"
                         }
                     }
+                    playRes
+                } else if (app.source == CatalogSource.APTOIDE) {
+                    FerroNative.nativeInstallVerifiedApp(
+                        job.jobId,
+                        filesDir.absolutePath,
+                        prefs.adbHost,
+                        prefs.adbPort,
+                        app.packageName,
+                        app.downloadUrl,
+                        app.sha256,
+                        app.sizeBytes,
+                        profile.abisCsv,
+                        cacheDir.absolutePath,
+                        object : ProgressCallback {
+                            override fun onProgress(message: String, current: Long, total: Long) {
+                                if (job.cancelled.get()) return
+                                val pct = if (total > 0L) " (${current * 100 / total}%)" else ""
+                                showBanner("${app.name}: $message$pct", 0xFF4A2C16.toInt())
+                            }
+                        }
+                    )
+                } else {
+                    FerroNative.nativeDownloadAndInstall(
+                        job.jobId,
+                        filesDir.absolutePath,
+                        prefs.adbHost,
+                        prefs.adbPort,
+                        app.downloadUrl,
+                        app.sha256,
+                        app.sizeBytes,
+                        cacheDir.absolutePath,
+                        object : ProgressCallback {
+                            override fun onProgress(message: String, current: Long, total: Long) {
+                                if (job.cancelled.get()) return
+                                val pct = if (total > 0L) " (${current * 100 / total}%)" else ""
+                                showBanner("${app.name}: $message$pct", 0xFF4A2C16.toInt())
+                            }
+                        }
+                    )
                 }
-                playRes
-            } else if (app.source == CatalogSource.APTOIDE) {
-                FerroNative.nativeInstallVerifiedApp(
-                    filesDir.absolutePath,
-                    prefs.adbHost,
-                    prefs.adbPort,
-                    app.packageName,
-                    app.downloadUrl,
-                    app.sha256,
-                    app.sizeBytes,
-                    profile.abisCsv,
-                    cacheDir.absolutePath,
-                    object : ProgressCallback {
-                        override fun onProgress(message: String, current: Long, total: Long) {
-                            val pct = if (total > 0L) " (${current * 100 / total}%)" else ""
-                            showBanner("${app.name}: $message$pct", 0xFF4A2C16.toInt())
-                        }
-                    }
-                )
-            } else {
-                FerroNative.nativeDownloadAndInstall(
-                    filesDir.absolutePath,
-                    prefs.adbHost,
-                    prefs.adbPort,
-                    app.downloadUrl,
-                    app.sha256,
-                    app.sizeBytes,
-                    cacheDir.absolutePath,
-                    object : ProgressCallback {
-                        override fun onProgress(message: String, current: Long, total: Long) {
-                            val pct = if (total > 0L) " (${current * 100 / total}%)" else ""
-                            showBanner("${app.name}: $message$pct", 0xFF4A2C16.toInt())
-                        }
-                    }
-                )
+            } finally {
+                synchronized(activeJobsLock) {
+                    activeInstallJobs.remove(job.jobId)
+                }
+                mainHandler.post {
+                    refreshDetailPrimaryButton()
+                }
             }
+
+            if (res.startsWith("CANCELLED:") || job.cancelled.get()) {
+                appendLog("${app.name} -> Cancelled")
+                showBanner("${app.name}: Download cancelled", 0xFF4A2C16.toInt())
+                reloadLocalState(reRenderIfIdle = true)
+                return@execute
+            }
+
             if (res.startsWith("OK:") && app.packageName.startsWith("obt.")) {
                 val after = tracker.scanInstalledApps()
                 val newPkg = after.keys.firstOrNull { !beforePkgs.contains(it) }
@@ -2697,15 +2849,17 @@ class MainActivity : Activity() {
             }
             appendLog("${app.name} -> $res")
             showBanner("${app.name}: $res", if (res.startsWith("OK:")) 0xFF163A24.toInt() else 0xFF4D1A1A.toInt())
-            reloadLocalState()
+            reloadLocalState(reRenderIfIdle = true)
         }
     }
 
     private fun enqueueDirectUrl(url: String) {
         val label = url.substringAfterLast('/').ifBlank { "Direct Package" }
+        val jobId = nextInstallJobId.getAndIncrement()
         showBanner("Queued $label...", 0xFF1F3A5F.toInt())
         installWorker.execute {
             val res = FerroNative.nativeDownloadAndInstall(
+                jobId,
                 filesDir.absolutePath,
                 prefs.adbHost,
                 prefs.adbPort,
@@ -2739,11 +2893,20 @@ class MainActivity : Activity() {
     private fun launchAppWithCompatMode(packageName: String, mode: String) {
         val modeLabel = when (mode) {
             "portrait_box" -> "9:16 Portrait Box"
-            "auto_fit" -> "Auto-Fit Landscape"
+            "auto_fit" -> "Landscape"
             else -> "Aspect-Safe Keep Ratio"
         }
         showBanner("Launching $packageName ($modeLabel)...", 0xFF1F3A5F.toInt())
         installWorker.execute {
+            if (mode == "auto_fit") {
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    FerroNative.nativeEnsureOverlayPermission(filesDir.absolutePath, prefs.adbHost, prefs.adbPort)
+                }
+                mainHandler.post { LandscapeOverlayService.start(this@MainActivity) }
+                Thread.sleep(150L)
+            } else {
+                mainHandler.post { LandscapeOverlayService.stop(this@MainActivity) }
+            }
             val res = FerroNative.nativeLaunchWithCompatMode(
                 filesDir.absolutePath,
                 prefs.adbHost,
@@ -2762,9 +2925,17 @@ class MainActivity : Activity() {
     }
 
     private fun applyAspectSafeMode(allowResize: Boolean) {
-        val label = if (allowResize) "Auto-Fit Landscape" else "Aspect-Safe Mode (Keep Ratio)"
+        val label = if (allowResize) "Landscape Mode" else "Aspect-Safe Mode (Keep Ratio)"
         showBanner("Applying $label via Rust ADB...", 0xFF1F3A5F.toInt())
         installWorker.execute {
+            if (allowResize) {
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    FerroNative.nativeEnsureOverlayPermission(filesDir.absolutePath, prefs.adbHost, prefs.adbPort)
+                }
+                mainHandler.post { LandscapeOverlayService.start(this@MainActivity) }
+            } else {
+                mainHandler.post { LandscapeOverlayService.stop(this@MainActivity) }
+            }
             val res = FerroNative.nativeSetAspectSafeMode(
                 filesDir.absolutePath,
                 prefs.adbHost,
@@ -2778,6 +2949,7 @@ class MainActivity : Activity() {
 
     private fun resetDisplayCompat() {
         showBanner("Resetting TV orientation & window mode...", 0xFF1F3A5F.toInt())
+        mainHandler.post { LandscapeOverlayService.stop(this@MainActivity) }
         installWorker.execute {
             val res = FerroNative.nativeResetDisplayCompat(
                 filesDir.absolutePath,

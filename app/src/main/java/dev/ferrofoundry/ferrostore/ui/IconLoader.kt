@@ -293,11 +293,7 @@ class IconLoader(context: Context) {
             val w = sizePx.toFloat()
             val h = sizePx.toFloat()
 
-            val paletteIdx = if (appName.equals("Aerial Views", ignoreCase = true)) {
-                0
-            } else {
-                abs(seed.hashCode()) % PALETTES.size
-            }
+            val paletteIdx = abs(seed.hashCode()) % PALETTES.size
             val colors = PALETTES[paletteIdx]
 
             val corner = w * 0.22f

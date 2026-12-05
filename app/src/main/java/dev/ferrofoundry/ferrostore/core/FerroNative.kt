@@ -23,7 +23,16 @@ object FerroNative {
         apkPath: String
     ): String
 
+    external fun nativeCancelInstall(jobId: Long)
+
+    external fun nativeEnsureOverlayPermission(
+        keyDir: String,
+        host: String,
+        port: Int
+    ): String
+
     external fun nativeDownloadAndInstall(
+        jobId: Long,
         keyDir: String,
         host: String,
         port: Int,
@@ -121,6 +130,7 @@ object FerroNative {
     ): String
 
     external fun nativePlayInstall(
+        jobId: Long,
         keyDir: String,
         host: String,
         port: Int,
@@ -140,6 +150,7 @@ object FerroNative {
     ): String
 
     external fun nativeInstallVerifiedApp(
+        jobId: Long,
         keyDir: String,
         host: String,
         port: Int,

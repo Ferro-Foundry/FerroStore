@@ -1,10 +1,12 @@
 use crate::adb::{AdbKeyPair, LoopbackAdbClient};
+use crate::cancel::check_cancelled;
 use crate::catalog::{api_agent, clean_app_description, download_agent, StoreAppDto};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize)]
@@ -805,8 +807,10 @@ pub fn play_download_and_install(
     sdk_int: i32,
     supported_abis: &[String],
     cache_dir: &Path,
+    cancel: &AtomicBool,
     mut on_progress: impl FnMut(&str, i64, i64),
 ) -> Result<String, String> {
+    check_cancelled(cancel)?;
     let ctx = PlayAuthContext::parse(auth_token, gsf_id);
     if ctx.auth_token.is_empty() {
         return Err("No Play session active — open Search or Sources to connect".to_string());
@@ -819,6 +823,7 @@ pub fn play_download_and_install(
         Ok(doc) if doc.version_code > 0 => doc.version_code,
         _ => version_code.max(1),
     };
+    check_cancelled(cancel)?;
 
     on_progress("Play FDFE: requesting APK delivery...", 0, 0);
     let mut delivery = DeliveryData::default();
@@ -835,6 +840,7 @@ pub fn play_download_and_install(
             delivery = parse_delivery_data(&d_bytes);
         }
     }
+    check_cancelled(cancel)?;
 
     // 2. If direct delivery gave no URL, acquire free license via POST /fdfe/purchase
     if delivery.download_url.is_empty() {
@@ -859,6 +865,7 @@ pub fn play_download_and_install(
         let mut p_bytes = Vec::new();
         std::io::Read::read_to_end(&mut p_resp.into_reader(), &mut p_bytes)
             .map_err(|e| format!("Play purchase read failed: {e}"))?;
+        check_cancelled(cancel)?;
 
         delivery = parse_delivery_data(&p_bytes);
         if delivery.download_url.is_empty() {
@@ -873,6 +880,7 @@ pub fn play_download_and_install(
             let mut d_bytes = Vec::new();
             std::io::Read::read_to_end(&mut d_resp.into_reader(), &mut d_bytes)
                 .map_err(|e| format!("Play delivery read failed: {e}"))?;
+            check_cancelled(cancel)?;
             delivery = parse_delivery_data(&d_bytes);
         }
     }
@@ -908,12 +916,17 @@ pub fn play_download_and_install(
     let dl_agent = download_agent();
     let res = (|| -> Result<String, String> {
         for (idx, (name, dl_url, expected)) in targets.iter().enumerate() {
+            check_cancelled(cancel)?;
             on_progress(&format!("Downloading {name}..."), 0, *expected);
             let mut resp_opt = None;
             let mut last_err = String::new();
             for attempt in 0..3 {
+                check_cancelled(cancel)?;
                 if attempt > 0 {
-                    std::thread::sleep(Duration::from_millis(500 * attempt as u64));
+                    for _ in 0..(attempt * 5) {
+                        check_cancelled(cancel)?;
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
                 }
                 let mut req = dl_agent.get(dl_url);
                 if !delivery.cookie_header.is_empty() {
@@ -921,10 +934,12 @@ pub fn play_download_and_install(
                 }
                 match req.call() {
                     Ok(r) => {
+                        check_cancelled(cancel)?;
                         resp_opt = Some(r);
                         break;
                     }
                     Err(e) => {
+                        check_cancelled(cancel)?;
                         last_err = format!("Play CDN download ({name}) failed: {e}");
                     }
                 }
@@ -943,30 +958,44 @@ pub fn play_download_and_install(
             let mut written: u64 = 0;
             let mut last_tick = Instant::now();
 
-            loop {
-                let n = std::io::Read::read(&mut reader, &mut buf)
-                    .map_err(|e| format!("read {name} failed: {e}"))?;
-                if n == 0 {
-                    break;
+            let stream_res = loop {
+                if let Err(e) = check_cancelled(cancel) {
+                    break Err(e);
                 }
-                out_f
-                    .write_all(&buf[..n])
-                    .map_err(|e| format!("write {name} failed: {e}"))?;
+                let n = match std::io::Read::read(&mut reader, &mut buf) {
+                    Ok(n) => n,
+                    Err(e) => break Err(format!("read {name} failed: {e}")),
+                };
+                if let Err(e) = check_cancelled(cancel) {
+                    break Err(e);
+                }
+                if n == 0 {
+                    break Ok(());
+                }
+                if let Err(e) = out_f.write_all(&buf[..n]) {
+                    break Err(format!("write {name} failed: {e}"));
+                }
                 written += n as u64;
                 if last_tick.elapsed() >= Duration::from_millis(120) {
                     on_progress(&format!("Downloading {name}..."), written as i64, total);
                     last_tick = Instant::now();
                 }
+            };
+            drop(out_f);
+            if let Err(e) = stream_res {
+                let _ = fs::remove_file(&out_path);
+                return Err(e);
             }
-            out_f.flush().map_err(|e| format!("flush {name} failed: {e}"))?;
             downloaded.push((name.clone(), out_path, written));
         }
 
+        check_cancelled(cancel)?;
         let mut adb = LoopbackAdbClient::connect(&key_pair, host, port, || {
             on_progress("Approve 'Allow USB debugging' on TV...", 0, 0);
         })?;
+        check_cancelled(cancel)?;
         let mut last_tick = Instant::now();
-        let out = adb.install_split_files(&downloaded, |split_name, written, total| {
+        let out = adb.install_split_files(&downloaded, cancel, |split_name, written, total| {
             if last_tick.elapsed() >= Duration::from_millis(120) || written >= total {
                 on_progress(&format!("Installing {split_name}..."), written as i64, total as i64);
                 last_tick = Instant::now();
